@@ -449,7 +449,7 @@ export function createServerForRuntime(
       }
       const picked = resolution.thread;
       const sessions = ingest.threadSessions(config.root, picked.id);
-      // Gate signal (Phase 0): which client resumed which thread. No content.
+      // For the handoff counters: which client resumed which thread. No content.
       ingest.recordResume(config.root, picked.id, clientHarness());
       const inbox = inboxLine();
       const text = `${renderThreadResume(picked, sessions, resolution.assumed)}${inbox ? `\n\n${inbox}` : ""}`;

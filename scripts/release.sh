@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# The ctxfile release checklist (CLAUDE.md, "Release checklist") as one
-# script, for the maintainer's own machine. It runs top to bottom, checks
-# before it acts, and asks before every step that publishes, deploys, or
-# cannot be undone. Nothing secret is printed or written to disk.
+# The ctxfile release as one script, for the maintainer's own machine. It runs
+# top to bottom, checks before it acts, and asks before every step that
+# publishes, deploys, or cannot be undone. Nothing secret is printed or written
+# to disk.
 #
 #   bash scripts/release.sh            # the whole release
 #   bash scripts/release.sh --verify   # only the live checks at the end
@@ -152,4 +152,4 @@ fi
 
 verify_live
 
-say "Done. Last step from the checklist: add the dated Notion update (ask Claude; no secrets in Notion)."
+say "Done."

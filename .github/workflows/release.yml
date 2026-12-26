@@ -1,6 +1,6 @@
 name: Release
 
-# The release checklist (CLAUDE.md) as a manually started job on main:
+# The release as a manually started job on main:
 # gate, versions, npm (core before relay), the relay's master-key secret and
 # deploy, the site, the MCP Registry, the tag, and live checks. Each step that
 # was already done for this version is skipped, so a re-run is safe.

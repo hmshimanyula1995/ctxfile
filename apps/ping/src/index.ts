@@ -49,7 +49,7 @@ interface InstallRecord {
   u?: number[];
 }
 
-/** The gate counters a ping may carry, in storage order. */
+/** The usage counters a ping may carry, in storage order. */
 const USAGE_KEYS = [
   "cross_vendor_threads_30d",
   "handoffs_saved_30d",
@@ -202,7 +202,7 @@ async function handleStats(request: Request, env: Env): Promise<Response> {
   let returningWeeklyInstalls = 0;
   let installsWithRepeatCrossVendorThreads = 0;
   let installsWithRepeatHandoffResumes = 0;
-  // Gate signals across weekly-active installs that report usage.
+  // Usage across weekly-active installs that report it.
   let reporting = 0;
   let withCrossVendorThread = 0;
   const usageTotals = USAGE_KEYS.map(() => 0);

@@ -50,7 +50,7 @@ function reserveWeek(filePath: string, now: Date): string | null {
   }
 }
 
-/** Reads the four gate counters from the local store, or null when there is
+/** Reads the four handoff counters from the local store, or null when there is
     no store yet or it cannot be read. Whole numbers only. */
 export function readGateCounts(cacheDir: string, now = Date.now()): GateCounts | null {
   const dbPath = path.join(cacheDir, "ingest.db");

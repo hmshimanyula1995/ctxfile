@@ -11,12 +11,28 @@ const FORBIDDEN = [
   { re: /(^|\/)packages\/pro\//i, why: "sources of the former closed add-on" },
   { re: /(^|\/)(fulfillment|billing)\//i, why: "billing code or customer records" },
   { re: /(^|\/)(license-issuer|issue-license)\b/i, why: "license issuing" },
-  { re: /(^|\/)FOUNDER-ACTIONS\.md$/i, why: "private founder runbook" },
+  { re: /(^|\/)FOUNDER-ACTIONS\.md$/i, why: "private notes" },
   { re: /(^|\/)TESTING\.md$/i, why: "internal test plan" },
   { re: /(^|\/)\.env(\.|$)/i, why: "environment secrets" },
   { re: /\.(pem|key|p12|pfx|p8|ppk|jks|keystore|mobileprovision|provisionprofile)$/i, why: "key material" },
   { re: /(^|\/)keys?\//i, why: "key directory" },
 ];
+
+/** Pages of a workspace, by their address; the services' own hosts are fine. */
+const PRIVATE_LINK = new RegExp(
+  [
+    /\bnotion\.(?:so|com)\/[^\s"'<>)]*[0-9a-f]{32}/,
+    /[\w-]+\.notion\.site\//,
+    /\bdocs\.google\.com\/(?:document|spreadsheets|presentation|forms)\//,
+    /\bdrive\.google\.com\/(?:file|drive)\//,
+    /[\w-]+\.slack\.com\/archives\//,
+    /\blinear\.app\/[\w-]+\//,
+    /\bfigma\.com\/(?:file|design|board|slides)\//,
+  ]
+    .map((kind) => kind.source)
+    .join("|"),
+  "gi"
+);
 
 const LEAKS = [
   { re: /-----BEGIN [A-Z ]*PRIVATE KEY-----(?:\\n|\s)*[A-Za-z0-9+/]{4}|MC4CAQAwBQYDK2VwBCIEI[A-Za-z0-9+/]{43}/, why: "a private key" },
@@ -44,6 +60,7 @@ const LEAKS = [
   },
   { re: /(?:\/Users\/|\/home\/|\b[A-Z]:\\+Users\\+)(?!(?:me|you|user|username|name)\b)[\w.-]+[/\\]/, why: "a path on the computer that built it" },
   { re: /\bpolar\.sh\b|\bctxfile-fulfillment\b/, why: "the former shop" },
+  { re: new RegExp(PRIVATE_LINK.source, "i"), why: "a link into a private workspace" },
 ];
 
 export function violations(paths) {
@@ -56,6 +73,11 @@ export function violations(paths) {
 /** What a file's text gives away, without repeating it. */
 export function leaks(text) {
   return LEAKS.filter(({ re }) => re.test(text)).map(({ why }) => why);
+}
+
+/** Every link in a text that leads into somebody's private workspace. */
+export function privateLinks(text) {
+  return text.match(PRIVATE_LINK) ?? [];
 }
 
 function fail(message) {

@@ -14,7 +14,7 @@ coverage/
 apps/web/.next/
 apps/web/out/
 
-# Private, local-only founder docs — never committed, never public.
+# Local notes, never committed.
 FOUNDER-ACTIONS.md
 TESTING.md
 STATUS.md

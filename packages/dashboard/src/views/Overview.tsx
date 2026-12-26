@@ -373,7 +373,7 @@ export function ConnectedAgents() {
   );
 }
 
-/** Phase 0 gate metrics, kept small: is work actually moving between tools?
+/** Handoff counters, kept small: is work actually moving between tools?
     Hidden when the local store is off (the route answers 503). */
 export function CrossingTools() {
   const [stats, setStats] = useState<HandoffStats | null>(null);

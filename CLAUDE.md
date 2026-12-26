@@ -41,18 +41,8 @@ See `CONTRIBUTING.md` for the contributor workflow.
 - Relay/hub: `node packages/relay/dist/cli.js start` (or `ctxfile-relay ...`); config via `CTXFILE_RELAY_*` env; a new vault needs an invite: `ctxfile-relay vaults invite --data-dir <folder>`
 - Inspect: `npx @modelcontextprotocol/inspector node packages/core/dist/cli.js`
 
-## Release checklist (every ship, no step skipped)
+## Releases
 
-Run top to bottom whenever changes are pushed; skip only steps whose area is untouched. The **Release** GitHub Actions workflow (`.github/workflows/release.yml`, started by hand on `main`) runs steps 1 to 7 from the repository secrets it lists; `bash scripts/release.sh` does the same from the maintainer's machine, asking before each publish or deploy (`--verify` runs only step 6).
+The maintainer makes the releases. In a pull request, don't bump versions, publish, deploy or tag. A change that users notice lands together with its documentation (`apps/web/app/docs/`).
 
-1. **Gate:** `npm run lint && npm run typecheck && npm test` (all workspaces). If `apps/web` changed, also `npm --prefix apps/web run build`.
-2. **Versions move together.** Core bump = `packages/core/package.json` + `packages/core/src/version.ts` + BOTH `version` fields in `/server.json` + `plugins/ctxfile/.claude-plugin/plugin.json` (the Claude Code plugin) + `packages/core/manifest.json` (the .mcpb shown in Claude Desktop; it silently lagged at 0.1.0 until 0.3.1). Relay bump = `packages/relay/package.json` + `packages/relay/src/version.ts`, and widen the relay's `ctxfile` dep when core bumped.
-3. **Publish order:** `ctxfile` (from `packages/core`) BEFORE `@ctxfile/relay` — the relay builds against the published core.
-4. **Deploy what changed:**
-   - Relay code → `flyctl deploy . --config packages/relay/fly.toml --dockerfile packages/relay/Dockerfile -a ctxfile-relay --env CTXFILE_RELAY_PUBLIC_URL=https://sync.ctxfile.dev` (repo root context). The hosted relay refuses to start without the `CTXFILE_RELAY_MASTER_KEY` Fly secret; the one-time setup and rotation steps are in `packages/relay/fly.toml`. Never put that key in Notion, chat, or a commit.
-   - Site or docs → `npm --prefix apps/web run build && npx wrangler pages deploy apps/web/out --project-name ctxfile --branch main`.
-5. **MCP Registry:** whenever the core version was published, `mcp-publisher login dns` (maintainer holds the ctxfile.dev key) then `mcp-publisher publish` from the repo root.
-6. **Verify live, never assume:** relay `/healthz` reports the new version; a changed docs URL returns 200 with the new content; `npm view` shows the new versions.
-7. **Identity guard:** commits and tags carry ONLY `ctxfile <hello@ctxfile.dev>`; the repo-local git config and the `pre-push` guard stay installed. Never push with a personal identity.
-8. **Docs ship with features:** any user-visible behavior change lands in the same push as its documentation.
-9. **Update Notion after every significant merge to `main`.** Append a dated one-liner (2 to 5 bullets max) to **[ctxfile — Business HQ](https://app.notion.com/p/39b0944c074381169b9bca4c37bf190f)** (page id `39b0944c-0743-8116-9b9b-ca4c37bf190f`) via the Notion MCP tools, so the workspace always reflects what actually shipped. Write the *status*, not the code: version published, what a user can now do, what is live where, what is still pending. No diffs, no file lists, no internal reasoning. Skip it only for trivial merges (typo, lint, dependency bump). Secrets, tokens, and vault credentials never go in Notion.
+This repository is public: no links to private workspaces, internal notes or credentials in files, commit messages or pull requests.

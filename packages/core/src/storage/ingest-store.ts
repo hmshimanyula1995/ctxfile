@@ -34,8 +34,6 @@ import { TaskStore } from "./task-store.js";
 const HISTORY_CAP = 5;
 const DAY_MS = 86_400_000;
 
-/** The validation-gate counters (Phase 0). Whole numbers only: they may ride
-    the opt-in telemetry ping, so they never carry titles, text, or ids. */
 /** One MCP client seen connecting to a project. */
 export interface ClientConnection {
   harness: string;
@@ -47,6 +45,8 @@ export interface ClientConnection {
   connections: number;
 }
 
+/** The handoff counters. Whole numbers only: they may ride the opt-in
+    telemetry ping, so they never carry titles, text, or ids. */
 export interface GateCounts {
   /** Threads with sessions or resumes from 2+ harnesses in the last 30 days. */
   cross_vendor_threads_30d: number;
@@ -467,7 +467,7 @@ export class IngestStore {
     this.db.exec("PRAGMA user_version = 5;");
   }
 
-  /** Phase-0 gate signal: a thread was resumed by `harness`. Records which
+  /** For the handoff counters: a thread was resumed by `harness`. Records which
       harness saved the newest handoff on that thread (if any), so a later
       count can tell a cross-vendor pickup from a same-tool one. No content. */
   recordResume(root: string, threadId: number, harness: string, now = Date.now()): void {
@@ -547,7 +547,7 @@ export class IngestStore {
       .all(root, limit) as ClientConnection[];
   }
 
-  /** The four gate counters, across every project in this store. */
+  /** The four handoff counters, across every project in this store. */
   gateCounts(now = Date.now()): GateCounts {
     const since = now - 30 * DAY_MS;
     const harnessesByThread = new Map<string, Set<string>>();

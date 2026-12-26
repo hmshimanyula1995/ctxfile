@@ -56,7 +56,7 @@ export interface UiServerDeps extends LocalApiDeps {
   staticDir?: string;
   /** Imported memory; null/absent when the store is off. */
   memory?: MemoryStore | null;
-  /** Cross-agent tasks and the Phase 0 gate counters (the shared ingest
+  /** Cross-agent tasks and the handoff counters (the shared ingest
       store); null/absent when the store is off. */
   ingest?: UiIngestStore | null;
   /** Clock override for tests. */

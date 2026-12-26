@@ -425,7 +425,7 @@ export function createVaultMcpServer(options: VaultServerOptions): McpServer {
       const sessions = scopeSessions(v.sessions, grant).filter(
         (s) => s.threadTitle?.toLowerCase() === resolution.thread.title.toLowerCase()
       );
-      // Gate signal (Phase 0): which client picked up whose handoff. Harness
+      // For the handoff counters: which client picked up whose handoff. Harness
       // ids only; `ctxfile-relay stats` aggregates these for the operator.
       const newestHandoff = [...sessions].reverse().find((s) => s.handoff);
       record("mcp.continue_thread", {

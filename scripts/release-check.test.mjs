@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
-import { leaks, violations } from "./check-public-safe.mjs";
+import { leaks, privateLinks, violations } from "./check-public-safe.mjs";
 import { pages, preflight, verify, core, relay } from "./release-check.mjs";
 
 test("preflight reports all missing credentials for selected services without revealing values", () => {
@@ -92,4 +93,22 @@ test("the publish guard reads the files too: no secrets, no paths of the person 
   assert.equal(leaks(fake(["MC4CAQAwBQYDK2Vw", "BCIEI", "a1B2".repeat(10), "a1B"])).length, 1);
   assert.deepEqual(leaks("const KEY = /-----BEGIN [A-Z ]*PRIVATE KEY-----/; // sk-..., ghp_..., /Users/me, /Users/you/app"), []);
   assert.deepEqual(leaks('.sk-loading-placeholder-with-a-long-name{} "ctx_threads" /\\bgithub_pat_[A-Za-z0-9_]{20,}/ "sk-your-key-goes-here-please"'), []);
+});
+
+test("a link into somebody's private workspace is recognized, a service's own address is not", () => {
+  const id = "a1b2c3d4".repeat(4);
+  for (const link of [["https://app.notion", ".com/p/", id], ["https://www.notion", ".so/team/Plan-", id], ["https://acme.notion", ".site/Plan-", id],
+    ["https://docs.google", ".com/document/d/1AbC/edit"], ["https://drive.google", ".com/file/d/1AbC/view"], ["https://acme.slack", ".com/archives/C0123"],
+    ["https://linear", ".app/acme/issue/ACM-1"], ["https://www.figma", ".com/design/AbC123/Site"]]) {
+    assert.equal(privateLinks(`See [the page](${link.join("")}).`).length, 1, link.join(""));
+    assert.deepEqual(leaks(link.join("")), ["a link into a private workspace"], link.join(""));
+  }
+  assert.deepEqual(privateLinks("https://api.notion.com/v1 notion.so docs.google.com https://linear.app figma.com https://www.notion.so/my-integrations"), []);
+});
+
+test("nothing in the repository links into a private workspace", () => {
+  const root = new URL("..", import.meta.url);
+  const files = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8" }).split("\0").filter(Boolean);
+  assert.ok(files.length > 100);
+  assert.deepEqual(files.filter(file => existsSync(new URL(encodeURI(file), root)) && privateLinks(readFileSync(new URL(encodeURI(file), root), "latin1")).length > 0), []);
 });

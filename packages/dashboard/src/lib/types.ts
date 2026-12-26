@@ -386,7 +386,7 @@ export interface ConnectedClients {
   clients: ConnectedClient[];
 }
 
-/** Phase 0 gate metrics: is work actually crossing tools? */
+/** Handoff counters: is work actually crossing tools? */
 export interface HandoffStats {
   cross_vendor_threads_30d: number;
   handoffs_saved_30d: number;

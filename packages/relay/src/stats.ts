@@ -1,7 +1,7 @@
 import type { RelayDb } from "./store.js";
 
 /**
- * Operator-only gate metrics (Phase 0), aggregated from the audit log the
+ * Operator-only handoff counters, aggregated from the audit log the
  * relay already keeps. Counts across all vaults; never titles or content.
  * Answers one question: does work actually cross between AI tools?
  */
