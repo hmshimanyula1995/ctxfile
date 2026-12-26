@@ -21,8 +21,8 @@ export default function SyncDocs() {
     >
       <div className="callout">
         <p>
-          Sync works on a relay you run yourself, and everything below describes that. The relay at{" "}
-          <code>sync.ctxfile.dev</code> is not open to new accounts.
+          Sync works on a relay you run yourself, and everything below describes that. ctxfile offers no
+          hosted accounts.
         </p>
       </div>
       <h2>Share a checkpoint across devices</h2>

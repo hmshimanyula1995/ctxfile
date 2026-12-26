@@ -57,7 +57,7 @@ export default function Pricing() {
           <p>
             <Link href="/docs/sync">Sync</Link> carries threads and tasks between devices through an encrypted
             vault. The relay is part of the same open-source repository, including access for a team, federation
-            between organizations and the audit log. The relay at sync.ctxfile.dev is not open to new accounts.
+            between organizations and the audit log. ctxfile offers no hosted accounts.
           </p>
 
           <h2>If you subscribed to Pro</h2>

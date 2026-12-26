@@ -16,6 +16,10 @@ describe("the site of a free program", () => {
     expect(naming(/polar\.sh|\$12|"price": ?"12"|price: "12"|waitlist/i)).toEqual([]);
   });
 
+  it("names no relay address that doesn't exist", () => {
+    expect(naming(/sync\.ctxfile\.dev/)).toEqual([]);
+  });
+
   it("speaks of Pro only where it helps people who had it, and in the dated history", () => {
     expect(naming(/\bPro\b/)).toEqual([
       "app/changelog/page.tsx",

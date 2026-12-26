@@ -112,3 +112,11 @@ test("nothing in the repository links into a private workspace", () => {
   assert.ok(files.length > 100);
   assert.deepEqual(files.filter(file => existsSync(new URL(encodeURI(file), root)) && privateLinks(readFileSync(new URL(encodeURI(file), root), "latin1")).length > 0), []);
 });
+
+test("a release leaves the relay's own address as the operator set it", () => {
+  for (const file of ["../.github/workflows/release.yml", "./release.sh"]) {
+    const deploys = readFileSync(new URL(file, import.meta.url), "utf8").match(/flyctl deploy[^\n]*/g) ?? [];
+    assert.equal(deploys.length, 1, file);
+    assert.ok(!deploys[0].includes("CTXFILE_RELAY_PUBLIC_URL"), file);
+  }
+});
