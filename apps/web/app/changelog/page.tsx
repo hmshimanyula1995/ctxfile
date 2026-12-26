@@ -20,9 +20,9 @@ export default function Changelog() {
 
         <div className="log-list">
           <article className="log-entry">
-            <span className="log-date">Next release</span>
+            <span className="log-date">2026-12-26</span>
             <div className="log-body">
-              <span className="log-tag">v0.8.0</span>
+              <span className="log-tag">v0.8.0 · relay 0.6.0</span>
               <h2>Everything is free and open source</h2>
               <p>
                 The paid version is gone. Session history, encrypted memory, consult, playbooks and voice notes
