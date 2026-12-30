@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { isDeniedPath } from "ctxfile";
+import { DENIED_GLOBS, isDeniedPath } from "ctxfile";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { antigravity } from "../providers/antigravity.js";
 import { claude } from "../providers/claude.js";
@@ -34,6 +34,13 @@ describe("files agents may never open", () => {
       expect(isDeniedPath(name), name).toBe(true);
       expect(isSecret(name), name).toBe(true);
       expect(patterns.some((pattern) => pattern.test(name)), name).toBe(true);
+    }
+  });
+
+  it("closes for every client what ctxfile itself never reads", () => {
+    for (const client of [codex, claude, grok]) {
+      const told = client.work({ prompt: "Go", promptFile: () => "/tmp/q", root, edit: true }).args.join("\n");
+      for (const name of DENIED_GLOBS) expect(told).toContain("**/" + name);
     }
   });
 

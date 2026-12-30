@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -387,6 +388,36 @@ describe("ctxfile switch", () => {
     expect(await from()).not.toContain("velvet");
   });
 
+  it("looks for them in the data folder of that time, too, and keeps no id a tool made up", async () => {
+    setSessionSources(root, ["claude-code", "codex"], home);
+    const settings = path.join(home, "settings.json");
+    writeFileSync(settings, JSON.stringify({ cacheDir: path.join(home, "own-data") }));
+    const config = loadConfig({ root, configPath: settings });
+    allowSettings(config, settingsRequest(config)!.hash, home);
+    claudeChat(["the velvet plan"]);
+    const { launched } = await run(["codex", "write the test", "--config", settings]);
+    answered(launched!, "The test is there.");
+    const kept = path.join(path.dirname(launched!.file), "chat.json");
+    expect(readFileSync(kept, "utf8")).not.toContain('"s1"');
+    const from = async () => (await run(["--print", "--from", "codex"])).printed;
+    expect(await from()).toContain("velvet");
+    makePrivate("s1", root, path.join(home, "own-data"));
+    expect(await from()).not.toContain("velvet");
+  });
+
+  it.skipIf(process.platform === "win32")("follows no link in place of what it kept", async () => {
+    setSessionSources(root, ["claude-code", "codex"], home);
+    claudeChat(["the velvet plan"]);
+    const { launched } = await run(["codex", "write the test"]);
+    answered(launched!, "The test is there.");
+    const kept = path.join(path.dirname(launched!.file), "chat.json");
+    renameSync(kept, path.join(home, "elsewhere.json"));
+    symlinkSync(path.join(home, "elsewhere.json"), kept);
+    const { printed } = await run(["--print", "--from", "codex"]);
+    expect(printed).toContain("The test is there.");
+    expect(printed).not.toContain("velvet");
+  });
+
   it("takes the chat the user had last, not the file that was written last", async () => {
     setSessionSources(root, ["claude-code"], home);
     claudeChat(["the older plan"], { at: "2026-12-30T08:00:00.000Z" });
@@ -484,6 +515,10 @@ describe("ctxfile switch", () => {
     const read = (name: string) => readFileSync(path.join(launched!.cwd, name), "utf8").trim();
     expect([read("a.txt"), read(".env"), read(".envrc"), read("staged.txt"), existsSync(path.join(launched!.cwd, "gone.txt"))]).toEqual(["two", "KEY=old", "KEY=old", "new", false]);
     expect(launched!.text).toContain("Changes to 2 files that can hold secrets were not.");
+    // What was never committed isn't kept in the repository either.
+    const blob = (text: string) => createHash("sha1").update(`blob ${text.length}\0${text}`).digest("hex");
+    expect(() => git(root, "cat-file", "-e", blob("one\n"))).not.toThrow();
+    expect(() => git(root, "cat-file", "-e", blob("two\n"))).toThrow();
     expect(git(root, "status", "--porcelain")).toBe(before);
   });
 
@@ -551,7 +586,12 @@ describe("ctxfile switch", () => {
     writeFileSync(path.join(root, "checkout.ts"), "two\n");
     writeFileSync(path.join(root, "new.ts"), "new\n");
     const before = [git(root, "status", "--porcelain"), git(root, "stash", "list")];
+    // As in a git hook. The new folder is reset, and with these that would be the project.
+    vi.stubEnv("GIT_DIR", path.join(root, ".git"));
+    vi.stubEnv("GIT_WORK_TREE", root);
+    vi.stubEnv("GIT_INDEX_FILE", path.join(root, ".git", "index"));
     const { launched } = await run(["codex", "--worktree", "try a cache"]);
+    for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]) vi.stubEnv(name, undefined);
     const folder = path.join(home, "work", "app-codex-1");
     expect(launched!.cwd).toBe(folder);
     expect(readFileSync(path.join(folder, "checkout.ts"), "utf8").trim()).toBe("two");
@@ -574,7 +614,7 @@ describe("ctxfile switch", () => {
         interactive: true,
         env: {},
         confirm: () => Promise.reject(new Error("asked the user")),
-        ask: async (bin, args, question, cwd) => (asked.push({ bin, args: args(`/opt/${bin}`), question, cwd }), `${bin} says yes`),
+        ask: async (bin, args, question, cwd) => (asked.push({ bin, args: args(`/opt/${bin}`, root), question, cwd }), `${bin} says yes`),
         print: (text) => (printed += text),
         out: (text) => said.push(text),
         ...deps,
@@ -686,8 +726,8 @@ describe("ctxfile switch", () => {
   });
 
   /** Saves a session of this tool to a thread, and makes the thread private. */
-  function makePrivate(sessionId: string, project = root): void {
-    const store = new IngestStore(path.join(loadConfig({ root: project }).cacheDir, "ingest.db"));
+  function makePrivate(sessionId: string, project = root, data = loadConfig({ root: project }).cacheDir): void {
+    const store = new IngestStore(path.join(data, "ingest.db"));
     try {
       const session = { session_id: sessionId, summary: "a secret plan", thread: "Secret" };
       store.ingest(project, ingestInputSchema.parse({ ctxfile_ingest_schema: "2", source: { harness: "codex" }, session }), Date.now(), "save_session");
@@ -710,6 +750,24 @@ describe("ctxfile switch", () => {
     const result = await (await connect("stdio")).callTool({ name: "continue_thread", arguments: { from: "codex" } });
     expect(result.isError).toBe(true);
     expect(JSON.stringify(result)).not.toContain("velvet");
+  });
+
+  it("counts the private threads of folders in the project, whose chats are about it too", async () => {
+    setSessionSources(root, ["claude-code", "codex"], home);
+    claudeChat(["add retries"]);
+    const whole = root;
+    root = path.join(whole, "packages", "app");
+    mkdirSync(root, { recursive: true });
+    codexChat("the velvet plan");
+    makePrivate("c1");
+    root = whole;
+    const { printed } = await run(["--print"]);
+    expect(printed).toContain("add retries");
+    expect(printed).not.toContain("velvet");
+    // One next to it, with a name that begins the same, is none of its business.
+    mkdirSync(`${whole}-two`);
+    makePrivate("s1", `${whole}-two`);
+    expect((await run(["--print"])).printed).toContain("add retries");
   });
 
   it("gives nothing out when it can't tell what is private", async () => {

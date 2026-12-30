@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
-import { CHAT_GLOBS } from "./connectors/tool-chats.js";
+import { CHAT_GLOBS, chatPlacesIn } from "./connectors/tool-chats.js";
 import { isWithin, realPath } from "./paths.js";
 import type { SessionSource } from "./permissions.js";
 import { findProgram, safeEnvironment } from "./programs.js";
@@ -29,8 +29,8 @@ interface AgentProgram {
  * secrets. The others answer from the text of the question, in an empty folder.
  */
 interface Ask {
-  /** For the program at this place. */
-  args: (file: string) => string[];
+  /** For the program at this place, and the project the question is about. */
+  args: (file: string, root: string) => string[];
   env?: Record<string, string>;
   seesProject: boolean;
 }
@@ -39,13 +39,25 @@ interface Ask {
 const SIGN_INS = [".claude/.credentials.json", ".codex/auth.json", ".gemini/oauth_creds.json", ".local/share/opencode/auth.json"];
 /** Files with secrets, and chats, which need the user's leave of their own. */
 const CLOSED = [...DENIED_GLOBS, ...CHAT_GLOBS].map((glob) => `**/${inAnyCase(glob)}`);
-const CLAUDE_CLOSED = [...CLOSED.map((glob) => `Read(${glob})`), ...DENIED_FOLDERS.map((folder) => `Read(~/${folder}/**)`), ...SIGN_INS.map((file) => `Read(~/${file})`)];
+/** Chats that lie in the project because the user keeps a tool's folder there. */
+function movedChats(root: string): string[] {
+  const places = chatPlacesIn(root).map((place) => place.replaceAll("\\", "/"));
+  const odd = places.find((place) => /[^\p{L}\p{N} ./:@+_~-]/u.test(place));
+  if (odd !== undefined) throw new Error(`the chats in ${odd} can't be kept closed, because of a sign in that name. Move them out of the project first`);
+  return places;
+}
+const claudeClosed = (root: string): string[] => [
+  ...CLOSED.map((glob) => `Read(${glob})`),
+  ...DENIED_FOLDERS.map((folder) => `Read(~/${folder}/**)`),
+  ...SIGN_INS.map((file) => `Read(~/${file})`),
+  ...movedChats(root).flatMap((place) => [`Read(/${place})`, `Read(/${place}/**)`]),
+];
 
 /** Settings for Codex, in the kind of quotes that cmd.exe leaves alone. */
 const codexSettings = (settings: Record<string, string>): string[] => Object.entries(settings).flatMap(([name, value]) => ["-c", `${name}=${value}`]);
 const table = (entries: [string, string][]): string => `{${entries.map(([name, value]) => `'${name}'=${value}`).join(",")}}`;
 /** Only the project and the system itself: other projects have secrets too. Codex also starts itself again for each command. */
-function codexFiles(file: string): string {
+function codexFiles(file: string, root: string): string {
   const real = realPath(file);
   const scope = `${path.sep}node_modules${path.sep}@openai${path.sep}`;
   const at = real.indexOf(scope);
@@ -58,6 +70,9 @@ function codexFiles(file: string): string {
     [":minimal", "'read'"],
     ...(own.includes("'") ? [] : [[own, "'read'"] as [string, string]]),
     [":workspace_roots", table([[".", "'read'"], ...CLOSED.map((glob): [string, string] => [glob, "'deny'"])])],
+    // Only of use when the project is the home folder, or one around it.
+    ...[...DENIED_FOLDERS, ...SIGN_INS].map((place): [string, string] => [`~/${place}`, "'deny'"]),
+    ...movedChats(root).map((place): [string, string] => [place, "'deny'"]),
   ]);
 }
 
@@ -67,7 +82,7 @@ export const AGENT_PROGRAMS: Partial<Record<SessionSource, AgentProgram>> = {
     bin: "claude",
     open: (prompt, folder) => [prompt, "--add-dir", folder],
     ask: {
-      args: () => ["--print", "--safe-mode", "--strict-mcp-config", "--tools", "Read,Grep,Glob", "--disallowedTools", ...CLAUDE_CLOSED, "--permission-mode", "dontAsk", "--no-session-persistence"],
+      args: (_file, root) => ["--print", "--safe-mode", "--strict-mcp-config", "--tools", "Read,Grep,Glob", "--disallowedTools", ...claudeClosed(root), "--permission-mode", "dontAsk", "--no-session-persistence"],
       seesProject: true,
     },
   },
@@ -75,12 +90,12 @@ export const AGENT_PROGRAMS: Partial<Record<SessionSource, AgentProgram>> = {
     bin: "codex",
     open: (prompt) => [prompt],
     ask: {
-      args: (file) => [
+      args: (file, root) => [
         ...["exec", "--ignore-user-config", "--ephemeral", "--skip-git-repo-check", "--color", "never"],
         ...["hooks", "plugins", "apps", "multi_agent"].flatMap((feature) => ["--disable", feature]),
         ...codexSettings({
           default_permissions: "'ctxfile'",
-          "permissions.ctxfile.filesystem": codexFiles(file),
+          "permissions.ctxfile.filesystem": codexFiles(file, root),
           web_search: "'disabled'",
         }),
         "-",
@@ -163,12 +178,12 @@ const PATIENCE_MS = 15 * 60_000;
 const MAX_ANSWER = 4 * 1024 * 1024;
 
 /** One question to an agent that then ends. Gives its answer, or throws with the last thing it complained about. */
-export async function askAgent(bin: string, args: (file: string) => string[], question: string, cwd: string, { root = cwd, env: extra = {} }: RunOptions = {}): Promise<string> {
+export async function askAgent(bin: string, args: (file: string, root: string) => string[], question: string, cwd: string, { root = cwd, env: extra = {} }: RunOptions = {}): Promise<string> {
   const file = locateAgent(bin, root);
   // Claude Code refuses to start inside Claude Code, which only matters for one that stays open.
   const { CLAUDECODE: _inside, ...env } = safeEnvironment(root);
   return new Promise((resolve, reject) => {
-    const child = spawn(forShell([file])[0]!, forShell(args(file)), { cwd, env: { ...env, ...extra, [ASKED]: "1" }, stdio: ["pipe", "pipe", "pipe"], shell: SHELL, windowsHide: true, timeout: PATIENCE_MS });
+    const child = spawn(forShell([file])[0]!, forShell(args(file, root)), { cwd, env: { ...env, ...extra, [ASKED]: "1" }, stdio: ["pipe", "pipe", "pipe"], shell: SHELL, windowsHide: true, timeout: PATIENCE_MS });
     let [answer, complaint] = ["", ""];
     child.stdout.setEncoding("utf8").on("data", (text: string) => {
       answer += text;

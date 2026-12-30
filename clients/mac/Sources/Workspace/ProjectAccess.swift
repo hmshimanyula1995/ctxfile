@@ -187,17 +187,22 @@ struct ChangedFiles: View {
     let message: UUID
     let changes: FileChanges
     @State private var expanded = false
+    @State private var showsAll = false
     @State private var confirming = false
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             DisclosureGroup(isExpanded: $expanded) {
                 VStack(alignment: .leading, spacing: 5) {
-                    ForEach(changes.files.prefix(50)) { file in
+                    ForEach(changes.files.prefix(showsAll ? changes.files.count : 50)) { file in
                         Label(file.path, systemImage: symbol(file.kind)).lineLimit(1).truncationMode(.middle)
                             .accessibilityLabel(file.path + ", " + file.kind.rawValue)
                     }
-                    if changes.count > 50 { Text("and \(changes.count - 50) more") }
+                    if !showsAll, changes.files.count > 50 {
+                        Button("Show \(changes.files.count - 50) more") { showsAll = true }.buttonStyle(.link)
+                    } else if changes.count > changes.files.count {
+                        Text("and \(changes.count - changes.files.count) more")
+                    }
                 }.font(.callout).foregroundStyle(.secondary).padding(.top, 6).frame(maxWidth: .infinity, alignment: .leading)
             } label: {
                 Text(changes.title).font(.callout.weight(.medium))

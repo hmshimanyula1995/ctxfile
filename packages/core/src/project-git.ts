@@ -20,6 +20,12 @@ export const CLOSED_GIT_ENV = {
   GIT_TERMINAL_PROMPT: "0",
 } as const;
 
+/** What a caller can have set for a repository of its own, a git hook for example. Here the folder alone says which one is meant. */
+const OF_ANOTHER = [
+  ...["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_PREFIX", "GIT_NAMESPACE"],
+  ...["GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GIT_REPLACE_REF_BASE", "GIT_NO_REPLACE_OBJECTS"],
+];
+
 const CLOSED = ["core.fsmonitor=false", "core.hooksPath=/dev/null", "log.showSignature=false", "diff.autoRefreshIndex=false"];
 /** Settings that name a program under a name of their own. */
 const NAMED = { filter: ["clean=", "smudge=", "process=", "required=false"], hook: ["enabled=false"] };
@@ -57,7 +63,8 @@ export async function closedGit(run: RunGit, { userFilters = false }: ClosedGitO
 export function gitIn(root: string, { extra = {}, project = root }: { extra?: NodeJS.ProcessEnv; project?: string } = {}): RunGit {
   // npm puts the project's own programs on the PATH, and one of them can be called "git".
   const { file } = findProgram(["git"], project);
-  const env = { ...safeEnvironment(project), ...CLOSED_GIT_ENV, ...extra };
+  const inherited = Object.entries(safeEnvironment(project)).filter(([name]) => !OF_ANOTHER.includes(name.toUpperCase()));
+  const env = { ...Object.fromEntries(inherited), ...CLOSED_GIT_ENV, ...extra };
   return (args, input) =>
     new Promise((resolve, reject) => {
       if (file === null) return reject(new Error("git isn't installed on this computer"));

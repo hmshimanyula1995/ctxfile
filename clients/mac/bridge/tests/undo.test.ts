@@ -7,7 +7,11 @@ import { perform, type DesktopServices } from "../service.js";
 import { changes, checkpoint, restore } from "../undo.js";
 
 /** What others do at the same time, right after a file was copied, and how often a folder was read. */
-const meanwhile = vi.hoisted(() => ({ copied: (() => undefined) as (to: string) => void, reads: 0 }));
+const meanwhile = vi.hoisted(() => ({ copied: (() => undefined) as (to: string) => void, opened: (() => undefined) as (path: string) => void, reads: 0 }));
+vi.mock("node:fs", async (original) => {
+  const fs = await original<typeof import("node:fs")>();
+  return { ...fs, createReadStream: (path: string) => fs.createReadStream(path).once("open", () => meanwhile.opened(path)) };
+});
 vi.mock("node:fs/promises", async (original) => {
   const fs = await original<typeof import("node:fs/promises")>();
   return {
@@ -40,7 +44,7 @@ beforeEach(() => {
   services = { clientHome: base, cacheDir: join(base, "cache"), request: () => Promise.reject(new Error("offline")) };
 });
 afterEach(() => {
-  meanwhile.copied = () => undefined;
+  meanwhile.copied = meanwhile.opened = () => undefined;
   rmSync(base, { recursive: true, force: true });
 });
 
@@ -301,6 +305,52 @@ it("never replaces what someone saves while a file is made ready", async () => {
   expect(await back(id)).toEqual({ kept: ["a.ts", "gone.ts"] });
   expect([read("a.ts"), read("gone.ts")]).toEqual(["newer\n", "newer\n"]);
   expect(readdirSync(root).sort()).toEqual(["a.ts", "gone.ts"]);
+});
+
+it("notices a file that is replaced while it is read", async () => {
+  for (const name of ["changed.ts", "removed.ts"]) put(name, "one\n");
+  rmSync(join(root, "removed.ts"));
+  const id = await take();
+  put("changed.ts", "two\n");
+  put("removed.ts", "two\n");
+  expect((await see(id)).changed).toBe(2);
+  let count = 0;
+  meanwhile.opened = (path) => {
+    // The first time everything is only compared.
+    if (!path.startsWith(root) || (count += 1) <= 2) return;
+    writeFileSync(join(base, "newer"), "newer\n");
+    renameSync(join(base, "newer"), path);
+  };
+  expect(await back(id)).toEqual({ kept: ["changed.ts", "removed.ts"] });
+  expect([read("changed.ts"), read("removed.ts")]).toEqual(["newer\n", "newer\n"]);
+});
+
+it("covers a repository inside the project, by its own rules", async () => {
+  const start = (folder: string) => {
+    execFileSync("git", ["init", "-q"], { cwd: join(root, folder) });
+    execFileSync("git", ["add", "-A"], { cwd: join(root, folder) });
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "start"], { cwd: join(root, folder) });
+  };
+  put("lib/a.ts", "one\n");
+  put("lib/.gitignore", "out\n");
+  put("lib/out/built.js", "built\n");
+  start("lib");
+  put("main.ts", "one\n");
+  start(".");
+  put("fresh/b.ts", "one\n");
+  start("fresh");
+  const id = await take();
+  put("lib/a.ts", "two\n");
+  put("lib/new.ts", "new\n");
+  put("fresh/b.ts", "two\n");
+  put("lib/out/built.js", "built again\n");
+  expect((await see(id)).changes).toEqual([
+    { path: "fresh/b.ts", kind: "changed" },
+    { path: "lib/a.ts", kind: "changed" },
+    { path: "lib/new.ts", kind: "added" },
+  ]);
+  expect(await back(id)).toEqual({ kept: [] });
+  expect([read("lib/a.ts"), read("fresh/b.ts"), read("lib/out/built.js"), existsSync(join(root, "lib/new.ts"))]).toEqual(["one\n", "one\n", "built again\n", false]);
 });
 
 it("leaves the folders that were there, and gives those it makes again their old permissions", async () => {

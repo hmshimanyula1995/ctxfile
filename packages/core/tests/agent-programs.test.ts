@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AGENT_PROGRAMS, askAgent, openAgent } from "../src/agent-programs.js";
 import { findProgram, safeEnvironment } from "../src/programs.js";
+import { realPath } from "../src/paths.js";
 import { closedGit, gitIn } from "../src/project-git.js";
 import { DENIED_GLOBS, inAnyCase, isDeniedPath } from "../src/redact.js";
 
@@ -77,7 +78,7 @@ describe("finding a program", () => {
     vi.stubEnv("HOME", base);
     vi.stubEnv("USERPROFILE", base);
     const opened = (...parts: string[]) => {
-      const args = AGENT_PROGRAMS.codex!.ask.args(path.join(base, ...parts, "codex"));
+      const args = AGENT_PROGRAMS.codex!.ask.args(path.join(base, ...parts, "codex"), root);
       const files = args.find((arg) => arg.startsWith("permissions.ctxfile.filesystem="))!;
       expect(files).toContain("':minimal'='read'");
       expect(files).not.toContain("':root'");
@@ -87,6 +88,18 @@ describe("finding a program", () => {
     expect(opened(".local", "bin")).toEqual([path.join(base, ".local", "bin")]);
     expect(opened(".codex", "packages", "1.0", "bin")).toEqual([path.join(base, ".codex", "packages", "1.0")]);
     expect(opened(".nvm", "lib", "node_modules", "@openai", "codex", "bin")).toEqual([path.join(base, ".nvm", "lib", "node_modules", "@openai")]);
+  });
+
+  it("keeps chats closed as files and as folders, and where the user moved them", () => {
+    const rules = () => ["claude-code", "codex"].map((agent) => AGENT_PROGRAMS[agent as "codex"]!.ask.args("/opt/agent", root).join(" "));
+    vi.stubEnv("CODEX_HOME", path.join(root, "my codex"));
+    const place = `${realPath(root).replaceAll("\\", "/")}/my codex/sessions`;
+    const [claude, codex] = rules();
+    expect(claude).toContain(`Read(/${place}/**)`);
+    expect(codex).toContain(`'${place}'='deny'`);
+    for (const rule of [claude, codex]) for (const name of ["history.jsonl", "projects/**"].map(inAnyCase)) expect(rule).toContain(`**/.${inAnyCase("claude")}/${name}`);
+    vi.stubEnv("CODEX_HOME", path.join(root, "it's"));
+    expect(rules).toThrow(/can't be kept closed/);
   });
 
   it("says what is wrong instead of starting one", async () => {

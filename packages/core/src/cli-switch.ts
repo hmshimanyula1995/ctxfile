@@ -3,7 +3,7 @@ import { AGENT_NAMES, AGENT_PROGRAMS, locateAgent, openAgent } from "./agent-pro
 import { confirmOnTerminal } from "./cli-tasks.js";
 import { loadConfig } from "./config.js";
 import { chatTitle, HANDOVER_TOKENS, messages, renderHandover, TOOL_NAMES } from "./handover.js";
-import { keepHandover } from "./kept-handovers.js";
+import { keepHandover, sessionMark } from "./kept-handovers.js";
 import { SESSION_SOURCES, type SessionSource } from "./permissions.js";
 import { redactContent } from "./redact.js";
 import { takeChat, toTool } from "./take-chat.js";
@@ -142,7 +142,7 @@ export async function runSwitch(argv: string[], deps: SwitchDeps = {}): Promise<
     {
       roots: [config.root, ...(worktree ? [worktree.cwd] : [])],
       request,
-      parts: [...handoff.before, { tool: handoff.tool, session: handoff.sessionId, root: config.root, title: chatTitle(handoff.opening), chat: handoff.digest, at: Date.now() }],
+      parts: [...handoff.before, { tool: handoff.tool, session: sessionMark(handoff.sessionId), root: config.root, data: config.cacheDir, title: chatTitle(handoff.opening), chat: handoff.digest, at: Date.now() }],
     },
     text
   );

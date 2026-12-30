@@ -2,7 +2,7 @@ import os from "node:os";
 import { SESSION_SOURCES, sessionSources, type SessionSource } from "../../permissions.js";
 import type { ResolvedConfig } from "../../config.js";
 import { estimateTokens, TokenBudget, truncateToTokens } from "../../engine/tokens.js";
-import { keptHandover, type HandoverPart } from "../../kept-handovers.js";
+import { keptHandover, sessionMark, type HandoverPart } from "../../kept-handovers.js";
 import { realPath } from "../../paths.js";
 import type { SessionDigest } from "../../engine/types.js";
 import type { Connector } from "../types.js";
@@ -80,8 +80,9 @@ export interface Handoff extends SessionDigest {
 
 export interface HandoffOptions {
   maxTokens: number;
-  /** The sessions of a project's private threads, which are given to nobody; null when that can't be told. */
-  hidden: (root: string) => ReadonlySet<string> | null;
+  /** The marks of the sessions in a project's private threads, which are given to nobody; null when that can't be
+      told. `data` is a folder where that project kept its data earlier. */
+  hidden: (root: string, data?: string) => ReadonlySet<string> | null;
   /** Whether a chat of this tool about that project may be given out as part of one that took it over. */
   earlier: (tool: SessionSource, root: string) => boolean;
   homedir?: string;
@@ -127,7 +128,7 @@ export async function newestHandoff(
   const root = realPath(config.root);
   /** A private chat can lie at the root of others, so with one of those nothing of the row is given out. */
   const allowed = (parts: HandoverPart[]): HandoverPart[] =>
-    parts.some((part) => hidden(part.root)?.has(part.session) ?? true) ? [] : parts.filter((part) => earlier(part.tool, part.root));
+    parts.some((part) => hidden(part.root, part.data)?.has(part.session) ?? true) ? [] : parts.filter((part) => earlier(part.tool, part.root));
   const here = hidden(config.root);
   if (here === null) throw new Error("it can't be told which chats are private");
 
@@ -154,7 +155,7 @@ export async function newestHandoff(
     const { sessions = [] } = await connector.snapshot({ config, budget: new TokenBudget(maxTokens) });
     const useful = sessions.flatMap((session): Handoff[] => {
       const chat = chats[Number(/^handoff:(\d+)$/.exec(session.digest)?.[1] ?? NaN)];
-      if (!chat || here.has(session.sessionId) || chat.opening.startsWith(QUESTION)) return [];
+      if (!chat || here.has(sessionMark(session.sessionId)) || chat.opening.startsWith(QUESTION)) return [];
       const { text, ...rest } = chat;
       return [{ ...session, lastActiveAt: realTime(session.lastActiveAt), tool, digest: text, ...rest }];
     });

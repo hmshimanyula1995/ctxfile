@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { realPath } from "./paths.js";
@@ -45,51 +45,54 @@ interface Change {
   gone: boolean;
 }
 
-/** Tracked files that are different from the last commit, staged or not. */
-async function changedFiles(git: RunGit, where: string): Promise<Change[]> {
-  const rows = names(await git(["diff", "--name-status", "--no-renames", "--ignore-submodules", "-z", "HEAD", "--", where]));
+/** Tracked files that are different from this commit, staged or not. */
+async function changedFiles(git: RunGit, base: string, where: string): Promise<Change[]> {
+  const rows = names(await git(["diff", "--name-status", "--no-renames", "--ignore-submodules", "-z", base, "--", where]));
   return rows.flatMap((file, index) => (index % 2 === 1 ? [{ file, gone: rows[index - 1] === "D" }] : []));
 }
 
 /**
- * The last commit with these changes, as a git tree. It is made with an index
- * of its own, so what the user staged stays as it is. Each file is named by
- * itself: a path given as a pattern would also match what is below it.
+ * Puts these changes into the new folder. They go there as a git tree, made
+ * with an index and a store of its own: what the user staged stays as it is,
+ * and what they never committed isn't kept in their repository. Each file is
+ * named by itself, since a path given as a pattern also matches what is below it.
  */
-async function treeOf(top: string, changes: Change[]): Promise<string> {
-  const temporary = mkdtempSync(path.join(os.tmpdir(), "ctxfile-index-"));
+async function copyChanges(top: string, folder: string, base: string, changes: Change[]): Promise<boolean> {
+  const temporary = mkdtempSync(path.join(os.tmpdir(), "ctxfile-worktree-"));
   try {
-    const aside = await quietGit(top, top, { GIT_INDEX_FILE: path.join(temporary, "index") });
-    await aside(["read-tree", "HEAD"]);
+    const objects = path.resolve(top, (await gitIn(top)(["rev-parse", "--git-path", "objects"])).replace(/\r?\n$/, ""));
+    const store = path.join(temporary, "objects");
+    mkdirSync(store);
+    // In quotes, because without them the sign between two folders could be part of one.
+    const own = { GIT_OBJECT_DIRECTORY: store, GIT_ALTERNATE_OBJECT_DIRECTORIES: `"${objects.replace(/["\\]/g, "\\$&")}"` };
+    const aside = await quietGit(top, top, { ...own, GIT_INDEX_FILE: path.join(temporary, "index") });
+    await aside(["read-tree", base]);
     await aside(["update-index", "--force-remove", "-z", "--stdin"], list(changes.filter(({ gone }) => gone)));
     await aside(["update-index", "--add", "--remove", "--replace", "-z", "--stdin"], list(changes.filter(({ gone }) => !gone)));
-    return (await aside(["write-tree"])).trim();
+    const tree = (await aside(["write-tree"])).trim();
+    const there = await quietGit(folder, top, own);
+    await there(["restore", `--source=${tree}`, "--worktree", "--", ":/"]);
+    // A new file would otherwise be one that git doesn't know.
+    const added = await there(["diff", "--name-only", "--diff-filter=A", "--no-renames", "-z", base, tree]);
+    if (added !== "") await (await quietGit(folder, top))(["--literal-pathspecs", "add", "--intent-to-add", "--force", "--pathspec-from-file=-", "--pathspec-file-nul"], added);
+    return true;
+  } catch {
+    return false;
   } finally {
     rmSync(temporary, { recursive: true, force: true });
   }
 }
 
-async function copyChanges(tree: string, folder: string, top: string): Promise<boolean> {
-  try {
-    const git = await quietGit(folder, top);
-    await git(["restore", `--source=${tree}`, "--worktree", "--", ":/"]);
-    // A new file would otherwise be one that git doesn't know.
-    const added = await git(["diff", "--name-only", "--diff-filter=A", "--no-renames", "-z", "HEAD", tree]);
-    if (added !== "") await git(["--literal-pathspecs", "add", "--intent-to-add", "--force", "--pathspec-from-file=-", "--pathspec-file-nul"], added);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 export async function createWorktree(root: string, agent: string): Promise<Worktree> {
   const open = gitIn(root);
-  if (!(await works(open, "rev-parse", "--verify", "HEAD"))) throw new Error("--worktree needs a git project with at least one commit");
+  // Somebody can commit at any moment, so everything below goes by this one.
+  const base = (await open(["rev-parse", "--verify", "HEAD^{commit}"]).catch(() => "")).trim();
+  if (base === "") throw new Error("--worktree needs a git project with at least one commit");
   const top = realPath((await open(["rev-parse", "--show-toplevel"])).replace(/\r?\n$/, ""));
   const git = await quietGit(top, top);
   const within = path.relative(top, realPath(root)).split(path.sep).join("/");
   // Opening the whole repository instead would show the agent more than the user chose.
-  if (within !== "" && !(await works(git, "cat-file", "-e", `HEAD:${within}`))) {
+  if (within !== "" && !(await works(git, "cat-file", "-e", `${base}:${within}`))) {
     throw new Error(`"${within}" isn't in the last commit, so a worktree wouldn't have it. Commit it first, or leave out --worktree`);
   }
   let n = 1;
@@ -99,14 +102,13 @@ export async function createWorktree(root: string, agent: string): Promise<Workt
 
   // The agent sees this folder, so work in the rest of the repository isn't put on its branch.
   const here = within === "" ? ":/" : `:(top,literal)${within}`;
-  const changed = await changedFiles(git, here);
-  const elsewhere = within === "" ? 0 : (await changedFiles(git, ":/")).length - changed.length;
+  const changed = await changedFiles(git, base, here);
+  const elsewhere = within === "" ? 0 : (await changedFiles(git, base, ":/")).length - changed.length;
   const taken = changed.filter(({ file }) => !isDeniedPath(file));
   const untracked = names(await git(["ls-files", "--others", "--exclude-standard", "-z", "--", here])).length;
-  const tree = taken.length > 0 ? await treeOf(top, taken) : null;
   // The files come in a second step: settings can apply to this branch only, so git is asked again what it would start.
-  await git(["worktree", "add", "--quiet", "--no-checkout", "-b", branch, folder, "HEAD"]);
-  await (await quietGit(folder, top))(["reset", "--quiet", "--hard", "HEAD"]);
-  const changes = tree === null ? "none" : (await copyChanges(tree, folder, top)) ? "copied" : "failed";
+  await git(["worktree", "add", "--quiet", "--no-checkout", "-b", branch, folder, base]);
+  await (await quietGit(folder, top))(["reset", "--quiet", "--hard", base]);
+  const changes = taken.length === 0 ? "none" : (await copyChanges(top, folder, base, taken)) ? "copied" : "failed";
   return { cwd: path.join(folder, within), folder, branch, changes, untracked, withheld: changed.length - taken.length, elsewhere };
 }

@@ -1,7 +1,7 @@
 import { lstatSync, readdirSync, realpathSync, statSync, type Dirent } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
-import { isDeniedPath, redactContent } from "ctxfile";
+import { DENIED_GLOBS, isDeniedPath, redactContent } from "ctxfile";
 
 export function clean(text: string): string {
   return redactContent(text).text.replace(/\b(?:xai-|AIza|ctxsub_)[\w-]{18,}/g, "[REDACTED:token]");
@@ -20,15 +20,10 @@ export function projectRoot(directory: string): string {
   return root;
 }
 
-const secretNames = [
-  ...[".env*", ".netrc", ".npmrc", "credentials", "credentials.json", ".credentials.json"],
-  ...["*.pem", "*.key", "*.p8", "*.p12", "*.pfx", "*.ppk", "*.jks", "*.keystore"],
-  ...["id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*"],
-  // ctxfile's own: what signs approvals in the user's name, and the token for the Sync vault.
-  ...["approval-key.json*", "vault.json*"],
-];
 /** Whole folders of source code have such names too, so these are only about files wherever a client can tell. */
 const secretWords = ["*credentials*", "*Credentials*"];
+/** What ctxfile itself never reads, and a few more. */
+const secretNames = [...DENIED_GLOBS.filter((name) => !secretWords.includes(name)), "credentials", "credentials.json", ".credentials.json", "*.jks"];
 /** Files no agent may open, whatever it was asked or read somewhere. `*` stands for any characters. */
 export const secretFiles = [...secretNames, ...secretWords];
 /** The same for folders in the user's home. */

@@ -94,7 +94,7 @@ export async function runAsk(argv: string[], deps: AskDeps = {}): Promise<number
     : null;
   if (args.chat && !handoff) {
     out("ctxfile: nothing was read, and nobody was asked.");
-    return 0;
+    return 1;
   }
 
   const about = handoff ? ["", await renderHandover(config, handoff)] : await renderGit(config);

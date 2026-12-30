@@ -3,6 +3,7 @@ import path from "node:path";
 import { loadConfig, type ResolvedConfig } from "./config.js";
 import { newestHandoff, type Handoff } from "./connectors/sessions/index.js";
 import { TOOL_NAMES } from "./handover.js";
+import { sessionMark } from "./kept-handovers.js";
 import { SESSION_SOURCES, sessionSources, type SessionSource } from "./permissions.js";
 import { IngestStore } from "./storage/ingest-store.js";
 
@@ -15,31 +16,35 @@ export function toTool(name: string): SessionSource {
   return tool;
 }
 
-function privateIn({ cacheDir, root }: ResolvedConfig): ReadonlySet<string> {
-  const file = path.join(cacheDir, "ingest.db");
-  if (!existsSync(file)) return new Set();
+function privateIn(data: string, root: string): string[] {
+  const file = path.join(data, "ingest.db");
+  if (!existsSync(file)) return [];
   const store = new IngestStore(file);
   try {
-    return new Set(store.privateSessionIds(root));
+    return store.privateSessionIds(root);
   } finally {
     store.close();
   }
 }
 
-/** The sessions of private threads: this project's, which fail when they can't be told so that none is given out by
-    mistake, and those of the project an earlier chat was about, which can keep its data in a folder of its own. */
-export function privateSessions(config: ResolvedConfig, homedir?: string, own = () => privateIn(config)): (root: string) => ReadonlySet<string> | null {
-  const known = new Map<string, ReadonlySet<string> | null>();
-  const other = (root: string): ReadonlySet<string> | null => {
+/** The sessions of private threads, by their marks: this project's, which fail when they can't be told so that none is
+    given out by mistake, and those of the project an earlier chat was about, which can keep its data elsewhere. */
+export function privateSessions(config: ResolvedConfig, homedir?: string, own = () => privateIn(config.cacheDir, config.root)): (root: string, data?: string) => ReadonlySet<string> | null {
+  const known = new Map<string, string[]>();
+  const kept = (key: string, read: () => string[]): string[] => {
+    const ids = known.get(key) ?? read();
+    known.set(key, ids);
+    return ids;
+  };
+  return (root, data) => {
+    if (root === config.root && data === undefined) return new Set(own().map(sessionMark));
     try {
-      return privateIn(loadConfig({ root, homedir }));
+      const now = kept(JSON.stringify([root]), () => (root === config.root ? own() : privateIn(loadConfig({ root, homedir }).cacheDir, root)));
+      const then = data === undefined ? [] : kept(JSON.stringify([root, data]), () => privateIn(data, root));
+      return new Set([...now, ...then].map(sessionMark));
     } catch {
       return null;
     }
-  };
-  return (root) => {
-    if (!known.has(root)) known.set(root, root === config.root ? own() : other(root));
-    return known.get(root) ?? null;
   };
 }
 

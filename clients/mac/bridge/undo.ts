@@ -153,12 +153,23 @@ interface Listing {
  * instead would set aside what the user told Git to leave out.
  */
 async function listed(root: string, most: number): Promise<Listing> {
-  const names = (paths: string[]) => [...new Set(paths)].filter((path) => !path.split("/").some(isLeftOut));
   if (!inGit(root)) return walk(root, most);
+  const names = (paths: string[]) => [...new Set(paths)].filter((path) => !path.split("/").some(isLeftOut));
   const run = await closedGit(git(root));
   const list = async (...kinds: string[]) => (await run(["ls-files", "-z", "--exclude-standard", "--others", ...kinds])).split("\0").filter(Boolean);
   const [paths, ignored] = await Promise.all([list("--cached"), list("--ignored", "--directory")]);
-  return { paths: names(await spelled(root, paths)), ignored };
+  const found: Listing = { paths: [], ignored };
+  for (const path of names(await spelled(root, paths.map((name) => name.replace(/\/$/, ""))))) {
+    // Of a repository in this one, a submodule for example, Git only names the folder. Agents can work in there as well.
+    if (!existsSync(join(root, path, ".git")) || !(await unlessGone(lstat(join(root, path))))?.isDirectory()) found.paths.push(path);
+    else {
+      const inner = await listed(join(root, path), most);
+      found.paths.push(...inner.paths.map((name) => path + "/" + name));
+      found.ignored.push(...inner.ignored.map((name) => path + "/" + name));
+    }
+    if (found.paths.length > most) break;
+  }
+  return found;
 }
 
 /** On a Mac, Git goes on calling a file "cart.ts" after someone renamed it to "Cart.ts". */
@@ -327,8 +338,7 @@ export async function changes(id: string, root: string, store: string, limits: L
 }
 
 /** Whether a file can be written here: every folder on the way is a real one, or not there yet. */
-async function open(root: string, path: string): Promise<boolean> {
-  const folders = new Folders(root);
+async function open(root: string, path: string, folders: Folders): Promise<boolean> {
   const names = path.split("/");
   for (let depth = 1; depth < names.length; depth += 1) {
     const entry = await folders.entry(names.slice(0, depth).join("/"));
@@ -369,16 +379,20 @@ export async function restore(id: string, root: string, store: string, again = f
   const { root: whose, changes: all, folders: modes, made, gone } = kept.parse(JSON.parse(await readFile(join(folder, "changes.json"), "utf8")));
   if (whose !== root) throw new Error("Another project");
   const [changed, lost]: [string[], string[]] = [[], []];
-  const current = async (path: string): Promise<File | undefined> => {
-    const now = await new Folders(root).file(path);
-    if (now && now.link === undefined) now.hash = await unlessGone(hashOf(join(root, path)));
-    return now;
+  const current = async (path: string, folders = new Folders(root)): Promise<File | undefined> => {
+    const now = await folders.file(path);
+    if (!now || now.link !== undefined) return now;
+    const hash = await unlessGone(hashOf(join(root, path)));
+    const still = await unlessGone(lstat(join(root, path)));
+    // Reading a large file takes a while. Without a hash it is like none that was kept.
+    return hash !== undefined && still?.ino === now.inode && still.ctimeMs === now.changed ? { ...now, hash } : now;
   };
   const work: { path: string; from?: File; to?: File }[] = [];
   // Everything is compared before anything moves, and each file once more right before it does.
+  const asFound = new Folders(root);
   for (const { path, before, after } of all) {
     const [from, to] = again ? [before, after] : [after, before];
-    const now = await current(path);
+    const now = await current(path, asFound);
     if (same(now, to)) continue;
     if (!same(now, from)) changed.push(path);
     else if (to && to.link === undefined && to.copy === undefined) lost.push(path);
@@ -387,7 +401,8 @@ export async function restore(id: string, root: string, store: string, again = f
   // Files go first and the deepest of them before all: a file can be in the way of a folder with its name, or the other way round.
   const passing = new Set(again ? gone : made);
   for (const { path, from } of work.filter((item) => !item.to).sort((a, b) => b.path.length - a.path.length)) {
-    if (!(await open(root, path)) || !same(await current(path), from)) {
+    const folders = new Folders(root);
+    if (!(await open(root, path, folders)) || !same(await current(path, folders), from)) {
       changed.push(path);
       continue;
     }
@@ -400,8 +415,9 @@ export async function restore(id: string, root: string, store: string, again = f
   const opened: string[] = [];
   /** False when something else is there by now. */
   const write = async (path: string, from: File | undefined, to: File): Promise<boolean> => {
-    if (!(await open(root, path))) return false;
-    const there = await new Folders(root).entry(path);
+    const folders = new Folders(root);
+    if (!(await open(root, path, folders))) return false;
+    const there = await folders.entry(path);
     // On a Mac another spelling of the name is the same place, and that file isn't the one that was compared.
     if (there ? !(there.isFile() || there.isSymbolicLink()) : existsSync(join(root, path))) return false;
     for (const name of above(path)) if (await unlessTaken(mkdir(join(root, name), { mode: 0o700 }))) opened.push(name);

@@ -836,11 +836,13 @@ export class IngestStore {
 
   /** The sessions in private threads, so that nobody shows them by another way. */
   privateSessionIds(root: string): string[] {
+    // Other tools count a chat in a folder of the project as one about the project, and so its own private threads count too.
+    const below = root.endsWith(path.sep) ? root : root + path.sep;
     const rows = this.db
       .prepare(
-        "SELECT DISTINCT s.session_id FROM ingest_sessions s JOIN threads t ON t.id = s.thread_id WHERE s.root = ? AND t.private = 1 ORDER BY s.session_id"
+        "SELECT DISTINCT s.session_id FROM ingest_sessions s JOIN threads t ON t.id = s.thread_id WHERE (s.root = ? OR substr(s.root, 1, length(?)) = ?) AND t.private = 1 ORDER BY s.session_id"
       )
-      .all(root) as { session_id: string }[];
+      .all(root, below, below) as { session_id: string }[];
     return rows.map((row) => row.session_id);
   }
 

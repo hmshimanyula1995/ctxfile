@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
@@ -11,9 +12,12 @@ import { SESSION_SOURCES } from "./permissions.js";
 
 const part = z.object({
   tool: z.enum(SESSION_SOURCES),
+  /** The mark of its session, not the id: a tool can write anything there, and the agent can read this. */
   session: z.string(),
   /** The project it is about. Its private threads and permissions are kept there, wherever the work goes on. */
   root: z.string(),
+  /** The data folder that project had then, which says what is private. */
+  data: z.string(),
   /** What the user asked for first in this very chat, not in one before it. */
   title: z.string(),
   chat: z.string(),
@@ -31,6 +35,8 @@ const kept = z.object({
 /** One chat of those that led up to this one. */
 export type HandoverPart = z.infer<typeof part>;
 export type KeptHandover = z.infer<typeof kept>;
+
+export const sessionMark = (id: string): string => createHash("sha256").update(id).digest("hex");
 
 const folderOf = (homedir: string): string => path.join(homedir, ".ctxfile", "switch");
 const KEEP_MS = 7 * 24 * 60 * 60 * 1000;
@@ -79,10 +85,14 @@ export function keptHandover(homedir: string, text: string): KeptHandover | null
   const name = PROMPT.exec(text)?.[1];
   if (!name) return null;
   try {
-    const folder = path.join(folderOf(homedir), name);
+    const base = folderOf(homedir);
+    const folder = path.join(base, name);
+    const file = path.join(folder, FILES[1]);
+    // Behind a link is something that ctxfile didn't write.
+    if (!lstatSync(base).isDirectory() || !lstatSync(folder).isDirectory() || !lstatSync(file).isFile()) return null;
     // Its time is over even when nothing has cleared it away yet.
     if (expired(folder)) return null;
-    const { parts, ...rest } = kept.parse(JSON.parse(readFileSync(path.join(folder, FILES[1]), "utf8")));
+    const { parts, ...rest } = kept.parse(JSON.parse(readFileSync(file, "utf8")));
     return { ...rest, parts: parts.filter(({ at }) => Date.now() - at <= KEEP_MS) };
   } catch {
     return null;

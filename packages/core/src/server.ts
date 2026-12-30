@@ -393,7 +393,7 @@ export function createServerForRuntime(
     let handoff: Handoff | null;
     try {
       // When it can't be told what is private, this fails, and nothing is given.
-      const hidden = privateSessions(config, options.local?.homedir, () => new Set(ingest.privateSessionIds(config.root)));
+      const hidden = privateSessions(config, options.local?.homedir, () => ingest.privateSessionIds(config.root));
       handoff = await newestHandoff(config, [from], { maxTokens: HANDOVER_TOKENS, hidden, earlier: mayRead, homedir: options.local?.homedir });
     } catch (error) {
       if (error instanceof UserError) return fail(error.message);
