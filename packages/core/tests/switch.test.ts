@@ -752,6 +752,31 @@ describe("ctxfile switch", () => {
     expect(JSON.stringify(result)).not.toContain("velvet");
   });
 
+  it("gives out no chat that a private save without an id can be from, by none of the ways", async () => {
+    setSessionSources(root, ["claude-code", "codex"], home);
+    claudeChat(["add retries"], { at: "2026-12-30T10:00:00.000Z" });
+    codexChat("the velvet plan", "2026-12-30T11:00:00.000Z");
+    const { launched } = await run(["claude", "go on"]);
+    expect(launched!.text).toContain("velvet");
+    const store = new IngestStore(path.join(loadConfig({ root }).cacheDir, "ingest.db"));
+    const save = { ctxfile_ingest_schema: "2", source: { harness: "codex" }, session: { summary: "a secret plan", thread: "Secret" } };
+    store.ingest(root, ingestInputSchema.parse(save), Date.parse("2026-12-30T11:05:00.000Z"), "save_session");
+    expect(store.setThreadPrivate(root, store.listThreads(root)[0]!.id, true, Date.now())).toBe(true);
+    store.close();
+    expect((await run(["--print"])).printed).toContain("add retries");
+    await expect(run(["--print", "--from", "codex"])).rejects.toThrow(/private thread/);
+    const result = await (await connect("stdio")).callTool({ name: "continue_thread", arguments: { from: "codex" } });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result)).not.toContain("velvet");
+    // Nor as the beginning of one that took it over.
+    const folder = path.join(home, ".claude", "projects", encodeProjectPath(root));
+    claudeChat([launched!.args[0]!, "Going on."], { at: "2026-12-30T12:00:00.000Z" });
+    expect(readdirSync(folder)).toEqual(["s1.jsonl"]);
+    const { printed } = await run(["--print", "--from", "claude"]);
+    expect(printed).toContain("Going on.");
+    expect(printed).not.toContain("velvet");
+  });
+
   it("counts the private threads of folders in the project, whose chats are about it too", async () => {
     setSessionSources(root, ["claude-code", "codex"], home);
     claudeChat(["add retries"]);

@@ -1,6 +1,7 @@
 import os from "node:os";
 import { SESSION_SOURCES, sessionSources, type SessionSource } from "../../permissions.js";
 import type { ResolvedConfig } from "../../config.js";
+import { chatsOfUnnamedSaves, type UnnamedSave } from "../../ingest.js";
 import { estimateTokens, TokenBudget, truncateToTokens } from "../../engine/tokens.js";
 import { keptHandover, sessionMark, type HandoverPart } from "../../kept-handovers.js";
 import { realPath } from "../../paths.js";
@@ -78,11 +79,18 @@ export interface Handoff extends SessionDigest {
   before: HandoverPart[];
 }
 
+export interface PrivateChats {
+  /** The marks of their sessions. */
+  marks: ReadonlySet<string>;
+  /** Saves that don't say which chat they are from. */
+  unnamed: UnnamedSave[];
+}
+
 export interface HandoffOptions {
   maxTokens: number;
-  /** The marks of the sessions in a project's private threads, which are given to nobody; null when that can't be
-      told. `data` is a folder where that project kept its data earlier. */
-  hidden: (root: string, data?: string) => ReadonlySet<string> | null;
+  /** The chats in a project's private threads, which are given to nobody; null when that can't be told.
+      `data` is a folder where that project kept its data earlier. */
+  hidden: (root: string, data?: string) => PrivateChats | null;
   /** Whether a chat of this tool about that project may be given out as part of one that took it over. */
   earlier: (tool: SessionSource, root: string) => boolean;
   homedir?: string;
@@ -127,8 +135,12 @@ export async function newestHandoff(
   const failures: unknown[] = [];
   const root = realPath(config.root);
   /** A private chat can lie at the root of others, so with one of those nothing of the row is given out. */
-  const allowed = (parts: HandoverPart[]): HandoverPart[] =>
-    parts.some((part) => hidden(part.root, part.data)?.has(part.session) ?? true) ? [] : parts.filter((part) => earlier(part.tool, part.root));
+  const isPrivate = ({ root: about, data, session, tool }: HandoverPart): boolean => {
+    const chats = hidden(about, data);
+    // When a chat began isn't kept, so one of the same tool can be the one that was saved.
+    return chats === null || chats.marks.has(session) || chats.unnamed.some(({ harness }) => harness === tool || harness === `${tool}-cli`);
+  };
+  const allowed = (parts: HandoverPart[]): HandoverPart[] => (parts.some(isPrivate) ? [] : parts.filter((part) => earlier(part.tool, part.root)));
   const here = hidden(config.root);
   if (here === null) throw new Error("it can't be told which chats are private");
 
@@ -153,9 +165,10 @@ export async function newestHandoff(
     const connector = CREATE[tool]({ maxSessions, maxTokensPerSession: maxTokens, digest });
     if (!connector.isEnabled(config)) return { more: false };
     const { sessions = [] } = await connector.snapshot({ config, budget: new TokenBudget(maxTokens) });
+    const possible = chatsOfUnnamedSaves(sessions, here.unnamed);
     const useful = sessions.flatMap((session): Handoff[] => {
       const chat = chats[Number(/^handoff:(\d+)$/.exec(session.digest)?.[1] ?? NaN)];
-      if (!chat || here.has(sessionMark(session.sessionId)) || chat.opening.startsWith(QUESTION)) return [];
+      if (!chat || here.marks.has(sessionMark(session.sessionId)) || possible.has(session.sessionId) || chat.opening.startsWith(QUESTION)) return [];
       const { text, ...rest } = chat;
       return [{ ...session, lastActiveAt: realTime(session.lastActiveAt), tool, digest: text, ...rest }];
     });

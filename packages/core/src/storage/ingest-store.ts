@@ -269,6 +269,9 @@ function ownSessionId(sessionId: string, thread: string): string {
 
 const BY_TITLE = "WHERE root = ? AND folded(title) = folded(?) ORDER BY deleted, private DESC, id";
 
+/** How the paths of all folders in a project begin. */
+const below = (root: string): string => (root.endsWith(path.sep) ? root : root + path.sep);
+
 export class IngestStore {
   private readonly db: Database.Database;
   /** Imported memory, same database file (one connection, one WAL). */
@@ -839,12 +842,11 @@ export class IngestStore {
   /** The sessions in private threads, so that nobody shows them by another way. */
   privateSessionIds(root: string): string[] {
     // Other tools count a chat in a folder of the project as one about the project, and so its own private threads count too.
-    const below = root.endsWith(path.sep) ? root : root + path.sep;
     const rows = this.db
       .prepare(
         "SELECT DISTINCT s.session_id FROM ingest_sessions s JOIN threads t ON t.id = s.thread_id WHERE (s.root = ? OR substr(s.root, 1, length(?)) = ?) AND t.private = 1 ORDER BY s.session_id"
       )
-      .all(root, below, below) as { session_id: string }[];
+      .all(root, below(root), below(root)) as { session_id: string }[];
     return rows.map((row) => row.session_id);
   }
 
@@ -853,9 +855,9 @@ export class IngestStore {
     const rows = this.db
       .prepare(
         `SELECT s.session_id, s.harness, s.ingested_at, s.updated_at FROM ingest_sessions s JOIN threads t ON t.id = s.thread_id
-         WHERE s.root = ? AND s.deleted = 0 AND t.private = 1 ORDER BY s.id`
+         WHERE (s.root = ? OR substr(s.root, 1, length(?)) = ?) AND s.deleted = 0 AND t.private = 1 ORDER BY s.id`
       )
-      .all(root) as Pick<Row, "session_id" | "harness" | "ingested_at" | "updated_at">[];
+      .all(root, below(root), below(root)) as Pick<Row, "session_id" | "harness" | "ingested_at" | "updated_at">[];
     return rows
       .filter(({ session_id }) => isUnnamed(session_id))
       .flatMap(({ harness, ingested_at, updated_at }) => [...new Set([ingested_at, updated_at])].map((at) => ({ harness, at })));
