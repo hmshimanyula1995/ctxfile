@@ -123,6 +123,39 @@ describe("a full vault", () => {
     expect(refill.mock.calls.length).toBeLessThan(10);
   });
 
+  it("keeps a new thread's sessions here until the vault has the thread", async () => {
+    save("first", "New");
+    save("other", "Work");
+    const [thread, session] = [await deriveBlobId(key, "thread:new"), await deriveBlobId(key, "session:claude:first")];
+    relay.beforePut = (id) => {
+      if (id === thread) throw new VaultFullError("this vault is full");
+    };
+    expect(await sync()).toEqual({ pushed: 2, applied: 0, conflicts: 0, noRoom: 2 });
+    expect([relay.blobs.has(thread), relay.blobs.has(session)]).toEqual([false, false]);
+    relay.beforePut = () => undefined;
+    expect(await sync()).toEqual({ pushed: 2, applied: 0, conflicts: 0 });
+    expect([relay.blobs.has(thread), relay.blobs.has(session)]).toEqual([true, true]);
+  });
+
+  it("isn't blamed for a record that was made shorter in the meantime, and went out", async () => {
+    save("a");
+    save("b");
+    const [large, last] = [await deriveBlobId(key, "session:claude:a"), await deriveBlobId(key, "session:claude:b")];
+    let isLong = true;
+    let isBusy = true;
+    relay.beforePut = (id) => {
+      if (id === large && isLong) throw new RecordTooLargeError();
+      if (id !== last || !isBusy) return;
+      isBusy = false;
+      throw new RelayBusyError("429", async () => {
+        isLong = false;
+        store.ingest(root, ingestInputSchema.parse({ ctxfile_ingest_schema: "2", source: { harness: "claude" }, session: { session_id: "a", summary: "short", thread: "Work" } }), 2_000);
+      });
+    };
+    expect(await sync()).not.toHaveProperty("tooLarge");
+    expect(await readable("session:claude:a")).toBe(true);
+  });
+
   it("says how much stays here when nothing can make room", async () => {
     for (const id of ["a", "b"]) save(id);
     relay.beforePut = () => {

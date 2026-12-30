@@ -4,7 +4,6 @@ import type Database from "better-sqlite3";
 import type { IngestArtifact, IngestDoor, IngestedSession, IngestInput, ThreadSummary } from "../ingest.js";
 import { ingestSessionId, isUnnamed, type UnnamedSave } from "../ingest.js";
 import { MEMORY_SCHEMA_VERSION } from "../memory.js";
-import { dataFolders } from "../permissions.js";
 import { redactContent } from "../redact.js";
 import { UserError } from "../user-error.js";
 import type { LocalBlobSource, SyncEntry } from "../sync/client.js";
@@ -941,11 +940,9 @@ export class IngestStore {
     return changed;
   }
 
-  /** Snapshots still hold what was just taken out of this store. Those of a folder around the project can lie elsewhere. */
+  /** Snapshots still hold what was just taken out of this store. */
   private forgetSnapshots(root: string): void {
-    if (this.dbPath === ":memory:") return;
-    const own = path.dirname(this.dbPath);
-    for (const folder of new Set([own, ...dataFolders()])) forgetSnapshots(folder, root);
+    if (this.dbPath !== ":memory:") forgetSnapshots(path.dirname(this.dbPath), root);
   }
 
   /** What the vault got no details of while the thread was private is newer now than what it has. */
@@ -984,14 +981,7 @@ export class IngestStore {
         if (!row) return false;
         if (row.other_at > 0) {
           // What the vault has under this id is another session. A tombstone would remove that one.
-          this.db
-            .prepare(
-              `INSERT OR IGNORE INTO removed_saves (harness, session_id, thread_id, at)
-               SELECT harness, session_id, thread_id, ingested_at FROM ingest_sessions WHERE id = $id AND thread_id IS NOT NULL
-               UNION SELECT s.harness, s.session_id, s.thread_id, u.at FROM unnamed_saves u JOIN ingest_sessions s ON s.id = u.session WHERE s.id = $id AND s.thread_id IS NOT NULL`
-            )
-            .run({ id });
-          this.db.prepare("DELETE FROM unnamed_saves WHERE session = ?").run(id);
+          this.keepTraces(id);
           this.db.prepare("DELETE FROM ingest_sessions WHERE id = ?").run(id);
           return true;
         }
@@ -1004,8 +994,21 @@ export class IngestStore {
     return removed;
   }
 
+  /** Which chats went into the thread of a session that is removed, and when. The same id can come back in another thread. */
+  private keepTraces(id: number): void {
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO removed_saves (harness, session_id, thread_id, at)
+         SELECT harness, session_id, thread_id, ingested_at FROM ingest_sessions WHERE id = $id AND thread_id IS NOT NULL
+         UNION SELECT s.harness, s.session_id, s.thread_id, u.at FROM unnamed_saves u JOIN ingest_sessions s ON s.id = u.session WHERE s.id = $id AND s.thread_id IS NOT NULL`
+      )
+      .run({ id });
+    this.db.prepare("DELETE FROM unnamed_saves WHERE session = ?").run(id);
+  }
+
   /** Of a removed session only that it is removed stays, or its text would be back once its id is used again. */
   private eraseText(id: number): void {
+    this.keepTraces(id);
     this.db
       .prepare(
         `UPDATE ingest_sessions SET summary = '', key_decisions = '[]', files_touched = '[]', open_items = '[]', state = NULL,
@@ -1073,7 +1076,8 @@ export class IngestStore {
           onlyOver: row.moved_at,
         });
       } else {
-        entries.push({ naturalId, version: row.updated_at, deleted: false, payload: encode(payload) });
+        const within = row.thread_title === null ? {} : { within: `thread:${row.thread_title.toLowerCase()}` };
+        entries.push({ naturalId, version: row.updated_at, deleted: false, payload: encode(payload), ...within });
       }
     }
     // Of two threads with one place in the vault, the last one counts.

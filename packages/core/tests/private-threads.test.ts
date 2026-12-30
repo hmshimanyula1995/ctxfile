@@ -132,6 +132,10 @@ describe("a private thread", () => {
     expect(saved()).toEqual(times);
     expect(store().remove(root, id, 9_000)).toBe(true);
     expect(saved()).toEqual(times);
+    // The same words again, for everyone this time. They get the old record, and the private chats stay what they are.
+    const again = store().ingest(root, ingestInputSchema.parse({ ...input, session: { ...input.session, thread: "Work" } }), 9_500);
+    expect(again.id).toBe(id);
+    expect(saved()).toEqual(times);
     // As when the vault has another session under the same id: then no mark of the deletion is left.
     const db = new Database(path.join(config.cacheDir, "ingest.db"));
     db.prepare("UPDATE ingest_sessions SET other_at = 1, deleted = 0 WHERE id IN (?, ?)").run(id, named);

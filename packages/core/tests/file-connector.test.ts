@@ -7,6 +7,7 @@ import { loadOrCreateApprovalKey } from "../src/approval-keys.js";
 import { loadConfig } from "../src/config.js";
 import { fileConnector } from "../src/connectors/file.js";
 import { createVaultConnectors } from "../src/connectors/vault.js";
+import { buildContext } from "../src/engine/build.js";
 import { TokenBudget } from "../src/engine/tokens.js";
 import { allowSettings, settingsRequest } from "../src/permissions.js";
 
@@ -115,6 +116,13 @@ describe("fileConnector", () => {
     // Whoever opens a folder that is ignored as a whole wants to work in it.
     writeFileSync(exclude, "/packages/\n");
     expect(await read()).toEqual(["a.local", "deep/top.txt", "kept.txt", "local.txt", "own.txt"]);
+    // One that a closer list takes back in isn't, and the rest of all lists goes on counting, as it does in git.
+    writeFileSync(exclude, "/packages/\ndeep/\nkept.txt\n");
+    writeFileSync(path.join(dir, ".gitignore"), "!/packages/\n!/packages/app/deep/\n/packages/app/own.txt\n");
+    writeFileSync(path.join(app, "deep", "kept.txt"), "only here");
+    const inGit = execFileSync("git", ["ls-files", "--others", "--exclude-standard", "."], { cwd: app, encoding: "utf8" }).trim().split("\n").sort();
+    expect(inGit).toEqual(["a.local", "deep/top.txt", "local.txt"]);
+    expect(await read()).toEqual(inGit);
   });
 
   it.skipIf(process.platform === "win32")("takes no ignore list from where the project's .git leads", async () => {
@@ -278,6 +286,20 @@ describe("fileConnector", () => {
     const input = { config, budget: new TokenBudget(50_000) };
     const [vault] = createVaultConnectors(config);
     expect(JSON.stringify([await fileConnector.snapshot(input), await vault!.snapshot(input)])).not.toContain("velvet plan");
+  });
+
+  it("comes before the user's notes, which get what the files left of the room", async () => {
+    writeFileSync(path.join(dir, "PLAN.md"), `# The Plan\nShip ctxfile.\n${"One more step. ".repeat(150)}`);
+    const notes = path.join(dir, "notes");
+    mkdirSync(notes);
+    for (let n = 0; n < 80; n += 1) writeFileSync(path.join(notes, `note-${n}.md`), `# Note ${n}\n${"many words ".repeat(30)}`);
+    execFileSync("git", ["init", "-q"], { cwd: dir });
+    writeFileSync(path.join(dir, ".ctxfile.json"), JSON.stringify({ tokenBudget: 2_000, exclude: ["notes/"], vaults: [{ path: "notes" }] }));
+    const config = loadConfig({ root: dir, env: {} });
+    const context = await buildContext(config, [...createVaultConnectors(config), fileConnector], null);
+    expect(context.plan).toContain("Ship ctxfile");
+    expect(context.keyFiles.map((file) => file.path)).toEqual(expect.arrayContaining(["PLAN.md", "README.md", "package.json", "src/index.ts"]));
+    expect(context.meta.connectors.map(({ status }) => status)).toEqual(["ok", "ok"]);
   });
 
   it("redacts secrets in collected file content", async () => {

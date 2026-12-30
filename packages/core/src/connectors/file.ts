@@ -75,16 +75,29 @@ interface IgnoreRules {
   above?: string;
 }
 
+/** A place in the project as these rules see it. */
+const seenFrom = ({ dir, above = "" }: IgnoreRules, rel: string): string => above + (dir === "" ? rel : rel.slice(dir.length + 1));
+
 /** Whether these rules leave a file or folder out. The first that says anything about it decides. */
 function isIgnored(rel: string, isFolder: boolean, rules: IgnoreRules[]): boolean {
-  for (const { dir, patterns, above = "" } of rules) {
-    const { ignored, unignored } = patterns.test(`${above}${dir === "" ? rel : rel.slice(dir.length + 1)}${isFolder ? "/" : ""}`);
+  for (const rule of rules) {
+    const { ignored, unignored } = rule.patterns.test(seenFrom(rule, rel) + (isFolder ? "/" : ""));
     if (ignored || unignored) return ignored;
   }
   return false;
 }
 
-function collectCandidates(root: string, rules: { ours: IgnoreRules; git: IgnoreRules[] }, includeMatcher: Ignore | null, isOwnData: (dirRel: string) => boolean): Candidate[] {
+/** The rules inside a folder that is looked into: none of them leaves out everything in it by leaving out the folder. */
+function lookingInto(folder: (rule: IgnoreRules) => string, rules: IgnoreRules[]): IgnoreRules[] {
+  return rules.map((rule) => {
+    const levels = folder(rule).split("/").filter(Boolean);
+    const isLeftOut = levels.length > 0 && rule.patterns.test(`${levels.join("/")}/`).ignored;
+    const taken = levels.map((_, end) => `!/${levels.slice(0, end + 1).join("/").replace(/[\\*?[\]!# ]/g, "\\$&")}/`);
+    return isLeftOut ? { ...rule, patterns: ignore().add(rule.patterns).add(taken) } : rule;
+  });
+}
+
+function collectCandidates(root: string, ours: IgnoreRules, git: IgnoreRules[], includeMatcher: Ignore | null, isOwnData: (dirRel: string) => boolean): Candidate[] {
   const results: Candidate[] = [];
   const isChat = toolChatsIn(root);
   /** `around` are the rules of the folders around this one, the closest first, as they count in git. */
@@ -99,7 +112,7 @@ function collectCandidates(root: string, rules: { ours: IgnoreRules; git: Ignore
     }
     const here = readPatterns(path.join(dirAbs, ".gitignore"));
     const within = here === null ? around : [{ dir: dirRel, patterns: ignore().add(here) }, ...around];
-    const all = [rules.ours, ...within, ...rules.git];
+    const all = [ours, ...within];
     for (const entry of entries) {
       const rel = dirRel ? `${dirRel}/${entry.name}` : entry.name;
       // Never follow symlinks: they could point outside the declared root
@@ -110,7 +123,7 @@ function collectCandidates(root: string, rules: { ours: IgnoreRules; git: Ignore
         // .ctxfile holds what `ctxfile export` wrote: reading it back in would bring chats into places they were kept out of.
         if (ALWAYS_EXCLUDED_DIRS.has(entry.name) || entry.name.toLowerCase() === ".ctxfile") continue;
         if (isIgnored(rel, true, all)) continue;
-        walk(rel, within);
+        walk(rel, lookingInto((rule) => seenFrom(rule, rel), within));
         continue;
       }
       if (!entry.isFile()) continue;
@@ -127,7 +140,7 @@ function collectCandidates(root: string, rules: { ours: IgnoreRules; git: Ignore
       }
     }
   };
-  walk("", []);
+  walk("", git);
   return results;
 }
 
@@ -141,20 +154,24 @@ function readPatterns(file: string, look: typeof lstatSync = lstatSync): string 
 }
 
 /** The repository a project is or lies in, as far as it counts: one that names this folder as its own. */
-async function repositoryOf(root: string): Promise<{ way: string; exclude: Ignore } | null> {
+async function repositoryOf(root: string, own: string): Promise<{ way: string; exclude: Ignore; isLeftOut: boolean } | null> {
   try {
-    // One after the other: Windows keeps the folder locked for as long as one still runs in it, also when the other has failed.
-    const ask = async (git: RunGit, ...question: string[]): Promise<string> => (await git(["rev-parse", ...question])).replace(/\r?\n$/, "");
-    const here = await closedGit(gitIn(root));
-    const top = await ask(here, "--show-toplevel");
-    const way = await ask(here, "--show-prefix");
+    // Never two at once: when one fails the other still runs, and Windows keeps the folder locked until it has ended.
+    const ask = async (git: RunGit, ...questions: string[]): Promise<[string, string]> => {
+      const [first, second, ...rest] = (await git(["rev-parse", ...questions])).split(/\r?\n/);
+      if (first === undefined || second === undefined || rest.join("") !== "") throw new Error("a folder's name goes over several lines");
+      return [first, second];
+    };
+    const [top, way] = await ask(await closedGit(gitIn(root)), "--show-toplevel", "--show-prefix");
     if (!isWithin(realPath(root), realPath(top))) return null;
     const git = await closedGit(gitIn(top));
     if (!(await isOwnRepository(git, top))) return null;
-    const file = path.resolve(top, await ask(git, "--git-path", "info/exclude"));
-    const shared = path.resolve(top, await ask(git, "--git-common-dir"));
+    const [file, shared] = (await ask(git, "--git-path", "info/exclude", "--git-common-dir")).map((answer) => path.resolve(top, answer)) as [string, string];
     // The file may be no link, and neither may the folder it is in.
-    return { way, exclude: ignore().add((isWithin(realPath(file), realPath(shared)) ? readPatterns(file) : null) ?? "") };
+    // Git weighs all rules against each other. It fails when they leave the folder in.
+    const asked = ["-c", `core.excludesFile=${own}`, "check-ignore", "--quiet", "--no-index", "--", way];
+    const isLeftOut = way !== "" && (await git(asked).then(() => true, () => false));
+    return { way, isLeftOut, exclude: ignore().add((isWithin(realPath(file), realPath(shared)) ? readPatterns(file) : null) ?? "") };
   } catch {
     return null; // no git, or not a git project
   }
@@ -169,8 +186,9 @@ async function gitRules(root: string): Promise<IgnoreRules[]> {
     () => path.join(process.env.XDG_CONFIG_HOME?.trim() || path.join(os.homedir(), ".config"), "git", "ignore") // not set
   );
   const everywhere = ignore().add(readPatterns(own, statSync) ?? "");
-  const repository = await repositoryOf(root);
-  if (repository === null) return [{ dir: "", patterns: everywhere }];
+  const repository = await repositoryOf(root, own);
+  // Whoever opens a folder that the ones around it leave out wants to work in it all the same.
+  if (repository === null || repository.isLeftOut) return [{ dir: "", patterns: everywhere }];
   const { way, exclude } = repository;
   const folders = way.split("/").filter(Boolean);
   const around = folders.map((_, up): IgnoreRules => {
@@ -178,9 +196,7 @@ async function gitRules(root: string): Promise<IgnoreRules[]> {
     return { dir: "", patterns: ignore().add(patterns ?? ""), above: `${folders.slice(folders.length - up - 1).join("/")}/` };
   });
   const rules = [...around, { dir: "", patterns: exclude, above: way }, { dir: "", patterns: everywhere, above: way }];
-  // Whoever opens a folder that the ones around it ignore wants to work in it all the same.
-  const isLeftOut = way !== "" && rules.some(({ patterns, above = "" }) => patterns.test(above).ignored);
-  return isLeftOut ? [{ dir: "", patterns: everywhere }] : rules;
+  return lookingInto(({ above = "" }) => above, rules);
 }
 
 export const fileConnector: Connector = {
@@ -191,10 +207,11 @@ export const fileConnector: Connector = {
   },
 
   async snapshot({ config, budget }: SnapshotInput) {
-    const rules = { ours: { dir: "", patterns: ignore().add(config.exclude) }, git: await gitRules(config.root) };
+    const ours = { dir: "", patterns: ignore().add(config.exclude) };
+    const git = await gitRules(config.root);
     // include is an allowlist: when non-empty, only matching files are kept.
     const includeMatcher = config.include.length > 0 ? ignore().add(config.include) : null;
-    const candidates = collectCandidates(config.root, rules, includeMatcher, ownDataIn(config, config.root));
+    const candidates = collectCandidates(config.root, ours, git, includeMatcher, ownDataIn(config, config.root));
 
     const byRecency = [...candidates].sort((a, b) => b.mtimeMs - a.mtimeMs);
     const recencyRank = new Map(byRecency.map((c, i) => [c.relPath, i]));

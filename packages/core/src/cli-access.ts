@@ -6,7 +6,6 @@ import { confirmOnTerminal } from "./cli-tasks.js";
 import { forgetSnapshots } from "./storage/cache.js";
 import {
   allowSettings,
-  dataFolders,
   changeSessionSources,
   everywhereSources,
   SESSION_SOURCES,
@@ -113,8 +112,7 @@ export async function runSessions(argv: string[], { homedir, confirm = confirmOn
   }
   // The question can stay open for long, so the change is made to the choice as it is now.
   const now = changeSessionSources(everywhere ? "everywhere" : root, { [command]: chosen }, homedir);
-  if (command === "off" && !everywhere) forgetSnapshots(cacheDir, root);
-  if (command === "off" && everywhere) for (const folder of new Set([cacheDir, ...dataFolders(homedir)])) forgetSnapshots(folder);
+  if (command === "off") forgetSnapshots(cacheDir, everywhere ? undefined : root, homedir);
   out(`ctxfile: ${command === "on" ? "reading" : "no longer reading"} chats from ${chosen.join(", ")} for ${where}. On now: ${now.join(", ") || "none"}.`);
 }
 

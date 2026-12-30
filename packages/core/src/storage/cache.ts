@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import type Database from "better-sqlite3";
 import type { ContextObject } from "../engine/types.js";
+import { dataFolders } from "../permissions.js";
 import { openDatabase } from "./database.js";
 
 /** As many as the dashboard shows of a project. */
@@ -57,10 +58,14 @@ export class SnapshotCache {
 
   /** Deletes the snapshots of a project, or of all, so that nothing of them stays in the file. Those of a folder around it can hold its chats too. */
   forget(root?: string): void {
-    if (root === undefined) this.db.prepare("DELETE FROM snapshots").run();
-    // "/" ends with what stands between the names already.
-    else this.db.prepare("DELETE FROM snapshots WHERE root = $root OR substr($root, 1, length(rtrim(root, $sep)) + 1) = rtrim(root, $sep) || $sep").run({ root, sep: path.sep });
-    this.compact();
+    // Also when another ctxfile keeps the file from being made smaller, what was deleted is written over.
+    this.db.pragma("secure_delete = ON");
+    const { changes } =
+      root === undefined
+        ? this.db.prepare("DELETE FROM snapshots").run()
+        : // "/" ends with what stands between the names already.
+          this.db.prepare("DELETE FROM snapshots WHERE root = $root OR substr($root, 1, length(rtrim(root, $sep)) + 1) = rtrim(root, $sep) || $sep").run({ root, sep: path.sep });
+    if (changes > 0) this.compact();
   }
 
   private compact(): void {
@@ -129,9 +134,14 @@ export class SnapshotCache {
   }
 }
 
-/** Snapshots hold what the user has just removed, closed or made private, so they go too: of this project, or of all. */
-export function forgetSnapshots(cacheDir: string, root?: string): void {
-  const file = path.join(cacheDir, "cache.db");
+/** Snapshots hold what the user has just removed, closed or made private, so they go too: of this project, or of all.
+    A project can have kept its data elsewhere before, and so can a folder around it. */
+export function forgetSnapshots(cacheDir: string, root?: string, homedir?: string): void {
+  for (const folder of new Set([cacheDir, ...dataFolders(homedir)])) forgetIn(folder, root);
+}
+
+function forgetIn(folder: string, root?: string): void {
+  const file = path.join(folder, "cache.db");
   if (!existsSync(file)) return;
   try {
     const cache = new SnapshotCache(file);

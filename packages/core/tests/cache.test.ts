@@ -1,9 +1,10 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import Database from "better-sqlite3";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ingestInputSchema } from "../src/ingest.js";
-import { SnapshotCache } from "../src/storage/cache.js";
+import { forgetSnapshots, SnapshotCache } from "../src/storage/cache.js";
 import { IngestStore } from "../src/storage/ingest-store.js";
 import type { ContextObject } from "../src/engine/types.js";
 
@@ -103,10 +104,32 @@ describe("SnapshotCache", () => {
     expect([cache.latest(at("project", "b"), 60_000)?.plan, cache.latest(at("proj"), 60_000)?.plan]).toEqual(["plan B", "plan C"]);
   });
 
+  it.skipIf(process.platform === "win32")("doesn't open or change a file elsewhere that a link in the project's data folder leads to", () => {
+    const folder = mkdtempSync(path.join(os.tmpdir(), "cb-cache-link-"));
+    const target = path.join(folder, "theirs");
+    writeFileSync(target, "");
+    chmodSync(target, 0o644);
+    for (const name of ["cache.db", "cache.db-wal"]) {
+      const data = mkdtempSync(path.join(folder, "data-"));
+      symlinkSync(target, path.join(data, name));
+      expect(() => new SnapshotCache(path.join(data, "cache.db"))).toThrow(/is a link or a folder/);
+      // Nor through one that leads nowhere yet.
+      rmSync(path.join(data, name));
+      symlinkSync(path.join(folder, "new"), path.join(data, name));
+      expect(() => new SnapshotCache(path.join(data, "cache.db"))).toThrow(/is a link or a folder/);
+    }
+    expect([statSync(target).mode & 0o777, readFileSync(target, "utf8")]).toEqual([0o644, ""]);
+    expect(existsSync(path.join(folder, "new"))).toBe(false);
+    rmSync(folder, { recursive: true, force: true });
+  });
+
   it("goes from every place where ctxfile keeps data", () => {
     const [root, around] = [path.join(path.sep, "work", "shop", "till"), path.join(path.sep, "work", "shop")];
-    const general = path.join(os.homedir(), ".ctxfile");
-    mkdirSync(general, { recursive: true });
+    // A home folder of its own, also when this runs without the set-up for all tests.
+    const home = mkdtempSync(path.join(os.tmpdir(), "cb-cache-home-"));
+    for (const name of ["HOME", "USERPROFILE"]) vi.stubEnv(name, home);
+    const general = path.join(home, ".ctxfile");
+    mkdirSync(general);
     const elsewhere = new SnapshotCache(path.join(general, "cache.db"));
     const store = new IngestStore(path.join(path.dirname(dbPath), "ingest.db"));
     try {
@@ -114,11 +137,17 @@ describe("SnapshotCache", () => {
       const input = ingestInputSchema.parse({ ctxfile_ingest_schema: "2", source: { harness: "codex" }, session: { session_id: "x", summary: "s", thread: "Till" } });
       const { threadId } = store.ingest(root, input);
       expect(store.setThreadPrivate(root, threadId!, true)).toBe(true);
+      // With nothing to delete, a file that can be large isn't written anew.
+      const rewritten = vi.spyOn(Database.prototype, "exec");
+      forgetSnapshots(general, path.join(path.sep, "nowhere"));
+      expect(rewritten.mock.calls.flat()).not.toContain("VACUUM");
+      rewritten.mockRestore();
       expect([around, path.sep, path.join(path.sep, "work", "other")].map((project) => elsewhere.latest(project, 60_000) !== null)).toEqual([false, false, true]);
     } finally {
       store.close();
       elsewhere.close();
-      rmSync(general, { recursive: true, force: true });
+      vi.unstubAllEnvs();
+      rmSync(home, { recursive: true, force: true });
     }
   });
 

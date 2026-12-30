@@ -38,6 +38,9 @@ const CREATE: Record<SessionSource, (options?: ReadOptions) => Connector> = {
 /** The most of the token budget that chats may take, shared by the tools that are on. Files get the rest. */
 const SHARE = 1 / 3;
 
+/** Tools write what they like there, so only a real time goes on. */
+const realTime = (at: string | null): string | null => (Number.isNaN(Date.parse(at ?? "")) ? null : new Date(at!).toISOString());
+
 /** The newest chats that fit; the one that no longer does is cut. */
 function fit(sessions: SessionDigest[], room: number, budget: TokenBudget): SessionDigest[] {
   let left = Math.min(room, budget.remaining());
@@ -46,7 +49,7 @@ function fit(sessions: SessionDigest[], room: number, budget: TokenBudget): Sess
     const tokens = estimateTokens(digest);
     if (digest === "" || !budget.take(tokens)) return [];
     left -= tokens;
-    return [{ ...session, digest }];
+    return [{ ...session, digest, startedAt: realTime(session.startedAt), lastActiveAt: realTime(session.lastActiveAt) }];
   });
 }
 
@@ -118,8 +121,6 @@ function earlierChats(parts: HandoverPart[], room: number): HandoverPart[] {
 }
 
 const lastActive = ({ lastActiveAt }: SessionDigest): number => Date.parse(lastActiveAt ?? "") || 0;
-/** Tools write what they like there, so only a real time goes on. */
-const realTime = (at: string | null): string | null => (Number.isNaN(Date.parse(at ?? "")) ? null : new Date(at!).toISOString());
 
 /**
  * The newest chat about this project in any of these tools, as text for the

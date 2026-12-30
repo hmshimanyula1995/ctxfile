@@ -77,7 +77,14 @@ describe("what the user allows from the terminal", () => {
         expect(kept()).toEqual([true, true]);
         await runSessions(["off", "codex", "--root", root], deps());
         expect(kept()).toEqual([false, true]);
-        // Also where another project keeps its data.
+        // Also where the project kept its data before.
+        const before = new SnapshotCache(path.join(home, ".ctxfile", "cache.db"));
+        before.save(root, { meta: { tokensUsed: 1 } } as ContextObject);
+        await runSessions(["on", "codex", "--root", root], deps());
+        await runSessions(["off", "codex", "--root", root], deps());
+        expect(before.latest(root, 60_000)).toBeNull();
+        before.close();
+        // And where another project keeps it.
         const other = path.join(home, "other");
         mkdirSync(other);
         writeFileSync(path.join(other, ".ctxfile.json"), JSON.stringify({ cacheDir: path.join(home, "own-data") }));

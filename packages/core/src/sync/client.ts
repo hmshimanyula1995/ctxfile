@@ -100,6 +100,9 @@ export interface SyncEntry {
   onlyWith?: string;
   /** and if what it holds there is older than this. */
   onlyOver?: number;
+  /** The record it belongs to. It waits here while the relay has no room for that one: a thread without a record of
+      its own could be made private, and nobody else would hear of it. */
+  within?: string;
   /** Set on entries from the relay: the opaque id they are kept under there. */
   blobId?: string;
 }
@@ -224,6 +227,12 @@ export class SyncClient {
     }
     for (const [id, entry] of await mine()) {
       if (entry.merges || !(await mayLeave(entry))) continue;
+      const around = entry.within === undefined || entry.deleted ? undefined : await deriveBlobId(this.key, entry.within);
+      const missing = around !== undefined && !remote.has(around) ? this.refused.get(around) : undefined;
+      if (missing) {
+        this.refused.set(id, { version: entry.version, why: missing.why });
+        continue;
+      }
       const theirs = remote.get(id)?.version ?? null;
       const outcome = await this.unlessRefused(id, entry, () =>
         entry.baseVersion !== undefined ? this.pushArbitrated(id, entry, theirs) : this.pushNewer(id, entry, theirs)
@@ -242,7 +251,9 @@ export class SyncClient {
   private async unlessRefused<T>(id: string, { version }: SyncEntry, push: () => Promise<T>): Promise<T | null> {
     if (this.refused.get(id)?.version === version) return null;
     try {
-      return await push();
+      const outcome = await push();
+      this.refused.delete(id);
+      return outcome;
     } catch (error) {
       if (error instanceof RecordTooLargeError) this.refused.set(id, { version, why: "large" });
       else if (error instanceof VaultFullError) this.refused.set(id, { version, why: "full" });

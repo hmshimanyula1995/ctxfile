@@ -88,7 +88,7 @@ async function route(deps: LocalApiDeps, req: IncomingMessage, res: ServerRespon
       const { on, off = SESSION_SOURCES } = body;
       const before = sessionSources(config.root, homedir);
       const now = changeSessionSources(config.root, { on, off }, homedir);
-      if (before.some((tool) => !now.includes(tool))) forgetSnapshots(config.cacheDir, config.root);
+      if (before.some((tool) => !now.includes(tool))) forgetSnapshots(config.cacheDir, config.root, homedir);
       sendJson(res, 200, { on: now });
     }
     return true;

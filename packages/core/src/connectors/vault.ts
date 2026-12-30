@@ -228,6 +228,7 @@ function selectNotes(vault: VaultSpec, input: SnapshotInput): { selected: Select
 function createVaultConnector(vault: VaultSpec, homedir?: string): Connector {
   return {
     name: `vault:${vault.name}`,
+    last: true,
 
     isEnabled(): boolean {
       return true;

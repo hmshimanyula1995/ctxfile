@@ -67,6 +67,26 @@ describe("what a project may do beyond reading itself", () => {
   });
 
   describe("reading the chats of other tools", () => {
+    it("takes nothing but a time from where a tool keeps the time", async () => {
+      const day = path.join(home, "codex", "sessions", "2026", "01", "01");
+      mkdirSync(day, { recursive: true });
+      const said = { type: "message", role: "user", content: [{ type: "input_text", text: "hello" }] };
+      const rows = (time: string) => [{ timestamp: time, type: "session_meta", payload: { id: "a", cwd: root } }, { timestamp: time, type: "response_item", payload: said }];
+      const write = (time: string) => writeFileSync(path.join(day, "rollout-2026-01-01T09-00-00-a.jsonl"), rows(time).map((row) => JSON.stringify(row)).join("\n"));
+      vi.stubEnv("CODEX_HOME", path.join(home, "codex"));
+      try {
+        setSessionSources(root, ["codex"], home);
+        const codex = createSessionConnectors(home).find(({ name }) => name.startsWith("codex"))!;
+        const read = async () => (await codex.snapshot({ config: loadConfig({ root }), budget: new TokenBudget(5_000) })).sessions!.map(({ startedAt, lastActiveAt }) => [startedAt, lastActiveAt]);
+        write("the velvet plan");
+        expect(await read()).toEqual([[null, null]]);
+        write("2026-01-01T10:00:00+01:00");
+        expect(await read()).toEqual([["2026-01-01T09:00:00.000Z", "2026-01-01T09:00:00.000Z"]]);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
     it("shares a part of the token budget between the tools that are on", async () => {
       const long = Array.from({ length: 60 }, (_, i) => `#### question ${i}\n\n${"answer ".repeat(150)}\n`).join("\n");
       writeFileSync(path.join(root, ".aider.chat.history.md"), `# aider chat started at 2026-01-01 10:00:00\n\n${long}`);
