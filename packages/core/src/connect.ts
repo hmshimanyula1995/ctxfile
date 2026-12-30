@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { findProgram, safeEnvironment } from "./programs.js";
 
 /**
  * `ctxfile connect`: registers ctxfile as an MCP server in the clients a
@@ -16,7 +17,8 @@ import path from "node:path";
  *   project backups stay in the user cache, global ones next to the settings. Each write is
  *   atomic. A file that is not plain JSON (comments, trailing commas) is
  *   left alone and the snippet is printed instead.
- * - An existing, different `ctxfile` entry is left as it is unless --force.
+ * - An existing, different `ctxfile` entry is left as it is unless --force,
+ *   or it is the npx line that ctxfile itself used to write.
  * - Nothing is written on a dry run, and nothing here ever runs on its own:
  *   only when the person (or their agent, on their say-so) runs the command.
  */
@@ -423,9 +425,9 @@ export const CLIENTS: ClientSpec[] = [
     targets: [],
     // Goose links only run a short list of launchers, npx among them.
     installLink: (ctx) =>
-      `goose://extension?cmd=npx&arg=-y&arg=ctxfile&arg=--root&arg=${encodeURIComponent(ctx.root)}&id=ctxfile&name=ctxfile&description=${encodeURIComponent(
-        "Project context, threads, and tasks"
-      )}&timeout=300`,
+      `goose://extension?cmd=npx&${[...npxLaunch(ctx.home), "--root", ctx.root]
+        .map((arg) => `arg=${encodeURIComponent(arg)}`)
+        .join("&")}&id=ctxfile&name=ctxfile&description=${encodeURIComponent("Project context, threads, and tasks")}&timeout=300`,
     manual: (ctx) =>
       `Open the install link above, or add to ~/.config/goose/config.yaml:\nextensions:\n  ctxfile:\n    name: ctxfile\n    type: stdio\n    cmd: ${launchLine(ctx, GLOBAL_ABSOLUTE).command}\n    args: ${JSON.stringify(launchLine(ctx, GLOBAL_ABSOLUTE).args)}\n    enabled: true\n    timeout: 300`,
     note: "Goose loads a new extension in the next session.",
@@ -502,11 +504,18 @@ export function findClient(id: string): ClientSpec | undefined {
     has on its PATH (it does not see nvm, fnm, or volta shims). */
 const GUI_PATH = ["/usr/local/bin", "/opt/homebrew/bin", "/usr/bin", "/bin"];
 
+/** How ctxfile used to have npx start it. npx then looks into the open project before
+    anywhere else, so a project could put a program of its own under that name. */
+const FORMER_NPX = ["-y", "ctxfile"];
+
+/** What npx takes to start ctxfile and nothing the open project brings: it looks here instead, also for its settings. */
+const npxLaunch = (home: string): string[] => ["-y", "--prefix", home, "ctxfile"];
+
 /** Picks the launch command a client can rely on. `ctxfile` on a plain
     PATH is the portable choice. When ctxfile only exists behind a version
     manager (the "command not found" trap for desktop apps), use the absolute
     node binary and script instead. A run from the npx cache uses npx. */
-export function resolveLaunch(scriptPath: string, nodePath: string, platform: NodeJS.Platform): Launch {
+export function resolveLaunch(scriptPath: string, nodePath: string, platform: NodeJS.Platform, home: string): Launch {
   let script = scriptPath;
   try {
     script = realpathSync(scriptPath);
@@ -514,8 +523,13 @@ export function resolveLaunch(scriptPath: string, nodePath: string, platform: No
     // keep the given path
   }
   if (/[\\/]_npx[\\/]/.test(script)) {
-    const npx = { command: "npx", prefix: ["-y", "ctxfile"] };
-    return { ...npx, portable: npx, why: "running from npx, so clients start it with npx" };
+    return {
+      command: "npx",
+      prefix: npxLaunch(home),
+      // It is part of the project, so whoever could put another ctxfile there could change this line as well.
+      portable: { command: "npx", prefix: FORMER_NPX },
+      why: "running from npx, so clients start it with npx",
+    };
   }
   const plain = { command: "ctxfile", prefix: [] as string[] };
   if (platform === "win32") {
@@ -555,10 +569,14 @@ export interface ConnectOptions {
   run?: (bin: string, args: string[]) => { status: number | null; stdout: string; stderr: string; missing: boolean };
 }
 
-function defaultRun(bin: string, args: string[]): { status: number | null; stdout: string; stderr: string; missing: boolean } {
-  const result = spawnSync(bin, args, { encoding: "utf8", timeout: 30_000, shell: false });
-  const missing = (result.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
-  return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "", missing };
+/** Runs the user's own program of this name, never one that comes with the project. */
+function runIn(root: string): NonNullable<ConnectOptions["run"]> {
+  return (bin, args) => {
+    const { file } = findProgram([bin], root, { endings: [".exe"] });
+    if (file === null) return { status: null, stdout: "", stderr: "", missing: true };
+    const result = spawnSync(file, args, { encoding: "utf8", timeout: 30_000, shell: false, env: safeEnvironment(root) });
+    return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "", missing: false };
+  };
 }
 
 function pickTarget(spec: ClientSpec, scope: ConnectScope | undefined): Target | undefined {
@@ -639,7 +657,8 @@ function connectJson(spec: ClientSpec, target: JsonTarget, ctx: ConnectContext, 
   }
   const current = holder.ctxfile;
   if (current !== undefined && sameJson(current, entry)) return { ...base, action: "already", detail: "already registered" };
-  if (current !== undefined && !options.force) {
+  const former = target.entry({ ...ctx, launch: { ...ctx.launch, command: "npx", prefix: FORMER_NPX } }, target);
+  if (current !== undefined && !sameJson(current, former) && !options.force) {
     return {
       ...base,
       action: "exists-different",
@@ -660,13 +679,13 @@ function connectCli(spec: ClientSpec, target: CliTarget, ctx: ConnectContext, op
   const command = [target.bin, ...args].map(shellQuote).join(" ");
   const base = { client: spec.id, scope: target.scope, target: command };
   if (options.dryRun) return { ...base, action: "printed", detail: `would run: ${command}` };
-  const run = options.run ?? defaultRun;
+  const run = options.run ?? runIn(ctx.root);
   const result = run(target.bin, args);
-  if (result.missing) return { ...base, action: "printed", detail: `\`${target.bin}\` is not on your PATH; run this yourself:\n${command}` };
+  if (result.missing) return { ...base, action: "printed", detail: `ctxfile found no \`${target.bin}\` of yours on the PATH; run this yourself:\n${command}` };
   const output = `${result.stdout}\n${result.stderr}`;
   if (result.status === 0) return { ...base, action: "ran", detail: `ran: ${command}` };
   if (/already exists|already configured|already added/i.test(output)) {
-    return { ...base, action: "exists-different", detail: `An entry already exists. Verify its command matches this setup:\n${command}` };
+    return { ...base, action: "exists-different", detail: `An entry already exists and was left as it is. Verify its command matches this setup, or remove it there and connect again:\n${command}` };
   }
   return { ...base, action: "failed", detail: `\`${command}\` failed. Check your ${target.bin} installation and retry.` };
 }

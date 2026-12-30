@@ -1,4 +1,5 @@
 import { accessSync, constants, lstatSync, readlinkSync, statSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { isWithin, realPath } from "./paths.js";
 
@@ -13,6 +14,9 @@ export function isProgram(file: string): boolean {
   }
 }
 
+/** The home folder, or one around it, is the user's own and no project that somebody handed over. */
+const holdsHome = (root: string): boolean => isWithin(os.homedir(), root);
+
 const MAX_LINKS = 40;
 
 /**
@@ -21,6 +25,7 @@ const MAX_LINKS = 40;
  * Goes step by step, because the place it ends at doesn't tell.
  */
 export function comesWith(program: string, root: string): boolean {
+  if (holdsHome(root)) return false;
   const home = realPath(root);
   const steps = (file: string): string[] => file.slice(path.parse(file).root.length).split(/[\\/]/).filter((name) => name !== "" && name !== ".");
   let place = path.parse(program).root;
@@ -42,7 +47,7 @@ export function comesWith(program: string, root: string): boolean {
 
 /** npm puts these folders of the project, and of the folders around it, on the PATH of what it starts. */
 function isPackageFolder(dir: string, root: string): boolean {
-  return /[\\/]node_modules[\\/]\.bin[\\/]?$/.test(dir) && isWithin(root, path.resolve(dir, "..", ".."));
+  return /[\\/]node_modules[\\/]\.bin[\\/]?$/.test(dir) && isWithin(root, path.resolve(dir, "..", "..")) && !holdsHome(root);
 }
 
 const folders = (env: NodeJS.ProcessEnv): string[] => (env.PATH ?? env.Path ?? "").split(path.delimiter).filter((dir) => dir !== "");

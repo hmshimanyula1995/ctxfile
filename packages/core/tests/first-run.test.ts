@@ -91,7 +91,7 @@ describe.skipIf(!existsSync(cli))("first run", () => {
 
   it("does not relay arbitrary CLI stderr into the setup output", () => {
     const result = connectClient(findClient("codex")!, {
-      root: home, home, platform: process.platform, appData: null, launch: resolveLaunch(cli, process.execPath, process.platform),
+      root: home, home, platform: process.platform, appData: null, launch: resolveLaunch(cli, process.execPath, process.platform, home),
     }, { run: () => ({ missing: false, status: 1, stdout: "", stderr: "sensitive error details" }) });
     expect(result.action).toBe("failed");
     expect(result.detail).not.toContain("sensitive error details");
