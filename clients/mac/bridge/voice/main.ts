@@ -45,7 +45,7 @@ Phones reach this computer on the same private network or over Tailscale. With -
 function build(finished?: (frame: LocalFrame) => void): Station {
   const events = Station.events(
     () => station,
-    (job) => finished?.({ type: "finished", job: finishedJob(job) }),
+    finished && ((job) => finished({ type: "finished", job: finishedJob(job) })),
   );
   const station: Station = new Station(name, new Harness(services, events, fileJournal(join(folder, "harness.log"))));
   return station;

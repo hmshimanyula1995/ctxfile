@@ -268,6 +268,17 @@ describe("voice station", () => {
       expect(heard).toHaveBeenCalledExactlyOnceWith(kit.harness.jobs.all[0]);
     });
 
+    it("doesn't count as heard when the voice said nothing about it, and then something else", async () => {
+      const heard = vi.spyOn(kit.harness, "toldOf");
+      await deliver();
+      await vi.advanceTimersByTimeAsync(12_500);
+      kit.voice.events.responding(true);
+      kit.voice.events.audio(second);
+      kit.voice.events.responding(false);
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(heard).not.toHaveBeenCalled();
+    });
+
     it.each([
       ["leaves for a private chat", () => kit.station.enter({ thread: "p", private: true })],
       ["talks over it", () => kit.voice.events.hearing(true)],

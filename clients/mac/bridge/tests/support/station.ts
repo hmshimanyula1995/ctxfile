@@ -60,7 +60,7 @@ export function stationKit(options: { idleMinutes?: number; providers?: Record<s
   const home = join(homes, String(++kits));
   const harness = new Harness(
     { clientHome: home, cacheDir: join(home, ".ctxfile"), request: () => Promise.reject(new Error("offline")) },
-    Station.events(() => station),
+    Station.events(() => station, () => undefined),
     (entry) => entries.push(entry),
     (run) => new Promise((finish) => runs.push({ run, finish })),
   );

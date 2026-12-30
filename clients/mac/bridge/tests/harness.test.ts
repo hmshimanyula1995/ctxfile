@@ -329,6 +329,22 @@ describe("the way back from a change", () => {
     vi.mocked(checkpoint).mockReset();
   });
 
+  it("makes no copies where nobody could go back to them", async () => {
+    const [started, ended] = [runs, finished];
+    harness = new Harness(services(), { changed: () => undefined, finished: (job) => ended.push(job), show, ...quiet }, undefined, (run) => new Promise((finish) => started.push({ run, finish })));
+    harness.availability.claude = "ready";
+    harness.settings = { edits: true, control: false, memory: false, models: {}, discover: true, folders: [root], access: rights([root]), root };
+    await call("ask_agents", edit);
+    await begun();
+    expect(checkpoint).not.toHaveBeenCalled();
+    // The project is taken all the same.
+    expect(await perform({ action: "checkpoint", root }, services())).toEqual({ error: "busy" });
+    runs[0]?.finish({ text: "Done" });
+    await vi.waitFor(() => expect(finished).toHaveLength(1));
+    // Heard of when the project's disk is gone.
+    expect(() => harness.toldOf({ ...finished[0]!, why: "Nothing was changed. This project is too large for ctxfile to undo changes. Save your work, for example with a commit, and ask again to go on without undo.", root: join(home, "gone") })).not.toThrow();
+  });
+
   it("can't be done without after any other trouble, however often it is asked", async () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     vi.mocked(checkpoint).mockRejectedValue(new Error("disk full"));

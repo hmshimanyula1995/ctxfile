@@ -258,7 +258,12 @@ export class Harness {
 
   /** The voice told the user how this job ended. */
   toldOf({ why, root }: Job) {
-    if (why === TOO_LARGE && root) this.unprotected.set(projectRoot(root), this.period);
+    if (why !== TOO_LARGE || !root) return;
+    try {
+      this.unprotected.set(projectRoot(root), this.period);
+    } catch {
+      // The project was moved in the meantime, or its disk is gone.
+    }
   }
 
   /** The user said something, so agents may take on work of their own accord again. */
@@ -458,6 +463,8 @@ export class Harness {
     const store = join(this.cache, "undo");
     // Whoever else could change files there has to be able to see that it is taken.
     if (!this.work.holds(folder)) return { refused: "Nothing was changed, because ctxfile couldn’t note down that this project is being worked on. Check the free disk space." };
+    // Only the app can take changes back. Without it, the copies would be of no use to anyone.
+    if (!this.events.over) return {};
     try {
       const root = projectRoot(folder);
       const id = await checkpoint(root, store);

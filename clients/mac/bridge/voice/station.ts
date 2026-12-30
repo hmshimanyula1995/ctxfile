@@ -141,7 +141,7 @@ export class Station {
   ) {}
 
   /** Connects a harness to the station that will present it. */
-  static events(station: () => Station, over: (job: Job) => void = () => undefined): HarnessEvents {
+  static events(station: () => Station, over?: (job: Job) => void): HarnessEvents {
     return {
       changed: () => station().changed(),
       show: (screen) => station().show(screen),
@@ -770,6 +770,8 @@ export class Station {
     clearTimeout(this.timers.expect);
     this.timers.expect = setTimeout(() => {
       this.awaiting = false;
+      // Whatever the voice says from here on is about something else.
+      if (!this.telling.heard) this.telling.isCut = true;
       this.settle();
     }, 12_000);
   }
