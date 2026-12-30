@@ -172,11 +172,33 @@ describe("the private mark of a thread", () => {
     expect([a.isPrivate("Plan"), b.isPrivate("Plan")]).toEqual([true, true]);
     a.mark("Plan", false, 6_000);
     await rounds([a, b]);
+    b.mark("Plan", true, 6_500);
     a.mark("Plan", true, 7_000);
     b.mark("Plan", false, 7_000);
     await rounds([b, a]);
     expect([a.isPrivate("Plan"), b.isPrivate("Plan")]).toEqual([true, true]);
     await settled([a, b]);
+  });
+
+  it("isn't taken away by a computer that hasn't heard of it and calls the thread public once more", async () => {
+    const [a, b] = (await sharedBy("a", "b")) as [Computer, Computer];
+    a.mark("Plan", true, 5_000);
+    const { id } = b.store.listThreads(root).find(({ title }) => title === "Plan")!;
+    expect(b.store.setThreadPrivate(root, id, false, 6_000)).toBe(false);
+    await rounds([b, a]);
+    expect([a.isPrivate("Plan"), b.isPrivate("Plan")]).toEqual([true, true]);
+  });
+
+  it("counts for a new computer also when the rest of the thread's record is damaged", async () => {
+    const [a] = (await sharedBy("a")) as [Computer];
+    const whole = (await onRelay("thread:plan"))!;
+    await olderBuildWrites("thread:plan", 9_000, { kind: "thread", title: whole.title, private: true, last_active: "soon" });
+    const c = computer("c");
+    await c.sync();
+    expect(c.sessions()).toEqual([]);
+    expect(c.store.listThreads(root)).toEqual([]);
+    await a.sync();
+    expect(a.isPrivate("Plan")).toBe(true);
   });
 
   it("is not overwritten by a computer that read the relay before it arrived", async () => {

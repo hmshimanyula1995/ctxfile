@@ -4,10 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../src/config.js";
 import { createSnapshotService } from "../src/engine/service.js";
-import { chatsOfUnnamedSaves } from "../src/ingest.js";
+import { chatsOfUnnamedSaves, ingestInputSchema } from "../src/ingest.js";
 import { allowSettings, setSessionSources, settingsRequest } from "../src/permissions.js";
 import { createRuntime, type Runtime } from "../src/runtime.js";
 import { createServerForRuntime } from "../src/server.js";
@@ -119,6 +120,28 @@ describe("a private thread", () => {
     expect((await call("save_session", { thread: PRIVATE, harness: "cursor", summary: "Nor me." })).text).toContain("every Cursor chat about this project from now on");
     expect((await call("ingest_context", { ctxfile_ingest_schema: "2", source: { harness: "custom:new-tool" }, session: { thread: PRIVATE, summary: "Me too." } })).text).toContain("can still show up");
     expect((await call("save_session", { thread: "Work", harness: "claude-code", summary: "For everyone." })).text).not.toContain("Tell the user");
+  });
+
+  it("remembers when each chat was saved that got the very same words", () => {
+    const input = ingestInputSchema.parse({ ctxfile_ingest_schema: "2", source: { harness: "codex" }, session: { summary: "Fixed the build.", thread: PRIVATE } });
+    const other = ingestInputSchema.parse({ ctxfile_ingest_schema: "2", source: { harness: "codex" }, session: { session_id: "named", summary: "Fixed it.", thread: PRIVATE } });
+    const times = [1_000, 2_000, 3_000];
+    const { id } = times.map((at) => store().ingest(root, input, at)).at(-1)!;
+    const named = store().ingest(root, other, 5_000).id;
+    const saved = () => store().unnamedPrivateSaves(root).flatMap(({ harness, at }) => (harness === "codex" ? [at] : []));
+    expect(saved()).toEqual(times);
+    expect(store().remove(root, id, 9_000)).toBe(true);
+    expect(saved()).toEqual(times);
+    // As when the vault has another session under the same id: then no mark of the deletion is left.
+    const db = new Database(path.join(config.cacheDir, "ingest.db"));
+    db.prepare("UPDATE ingest_sessions SET other_at = 1, deleted = 0 WHERE id IN (?, ?)").run(id, named);
+    for (const one of [id, named]) expect(store().remove(root, one, 10_000)).toBe(true);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM ingest_sessions WHERE id IN (?, ?)").get(id, named)).toEqual({ n: 0 });
+    db.close();
+    expect(saved()).toEqual(times);
+    expect(store().privateSessionIds(root)).toContain("named");
+    mark(false);
+    expect(saved()).toEqual([]);
   });
 
   it("counts the last chat before a save when none was going on, and any that doesn't say when it began", () => {

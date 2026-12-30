@@ -5,7 +5,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ingestInputSchema } from "../src/ingest.js";
 import { IngestStore } from "../src/storage/ingest-store.js";
-import { RecordTooLargeError, SyncClient } from "../src/sync/client.js";
+import { RecordTooLargeError, RelayBusyError, SyncClient, VaultFullError } from "../src/sync/client.js";
 import { decryptBlob, deriveBlobId } from "../src/sync/crypto.js";
 import { HttpRelayStore } from "../src/sync/http-relay.js";
 import { TestRelay } from "./support/relay.js";
@@ -96,6 +96,39 @@ describe("a record that the relay finds too large", () => {
     await expect(put(async () => new Response("{}", { status: 413 }), 10)).rejects.toBeInstanceOf(RecordTooLargeError);
     await expect(put(cutOff, 500_000)).rejects.toBeInstanceOf(RecordTooLargeError);
     await expect(put(cutOff, 10)).rejects.toThrow("fetch failed");
+  });
+});
+
+describe("a full vault", () => {
+  it("gets to the deletion that makes room, also when the relay counts what it refuses", async () => {
+    save("old", "Old");
+    await sync();
+    const names = Array.from({ length: 9 }, (_, n) => `new-${n}`);
+    for (const name of names) save(name, name);
+    store.remove(root, store.list(root).find(({ sessionId }) => sessionId === "old")!.id);
+    const old = await deriveBlobId(key, "session:claude:old");
+    const asked: string[] = [];
+    let isFull = true;
+    let allowance = 4;
+    const refill = vi.fn(async (_ms: number) => void (allowance = 4));
+    relay.beforePut = (id) => {
+      if (allowance-- <= 0) throw new RelayBusyError("429", () => refill(1));
+      asked.push(id);
+      if (id === old) isFull = false;
+      if (isFull) throw new VaultFullError("this vault is full");
+    };
+    expect(await sync()).toEqual({ pushed: 19, applied: 0, conflicts: 0 });
+    // Nothing goes out more often than before and after there was room.
+    for (const id of new Set(asked)) expect(asked.filter((one) => one === id).length).toBeLessThanOrEqual(2);
+    expect(refill.mock.calls.length).toBeLessThan(10);
+  });
+
+  it("says how much stays here when nothing can make room", async () => {
+    for (const id of ["a", "b"]) save(id);
+    relay.beforePut = () => {
+      throw new VaultFullError("this vault is full");
+    };
+    expect(await sync()).toEqual({ pushed: 0, applied: 0, conflicts: 0, noRoom: 3 });
   });
 });
 

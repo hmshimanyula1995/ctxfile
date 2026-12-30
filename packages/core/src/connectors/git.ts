@@ -27,7 +27,7 @@ const HISTORY = ["HEAD", "index", "packed-refs", "refs", "reftable"];
  * folder can make its .git lead to another repository of the user. Where it
  * lies elsewhere for a good reason, that repository names this folder too.
  */
-async function isOwnRepository(git: RunGit, root: string): Promise<boolean> {
+export async function isOwnRepository(git: RunGit, root: string): Promise<boolean> {
   const ask = async (...question: string[]): Promise<string> => (await git(question)).replace(/\r?\n$/, "");
   const folder = realPath(await ask("rev-parse", "--absolute-git-dir"));
   if (isWithin(folder, root)) {

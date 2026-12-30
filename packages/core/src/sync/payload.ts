@@ -129,8 +129,10 @@ const NEEDED = {
 /** The latest time a date can hold. */
 const MAX_TIME = 8.64e15;
 
+const isTime = (value: unknown): boolean => typeof value === "number" && Math.abs(value) <= MAX_TIME;
+
 function hasNeeded(record: Record<string, unknown>, { strings, numbers }: { strings: readonly string[]; numbers: readonly string[] }): boolean {
-  return strings.every((name) => typeof record[name] === "string") && numbers.every((name) => typeof record[name] === "number" && Math.abs(record[name]) <= MAX_TIME);
+  return strings.every((name) => typeof record[name] === "string") && numbers.every((name) => isTime(record[name]));
 }
 
 export function parseSyncPayload(payload: Uint8Array): SyncPayload | null {
@@ -154,7 +156,10 @@ export function parseSyncPayload(payload: Uint8Array): SyncPayload | null {
       return ok ? { kind: "task_freeze", thread: p.thread as string, frozen_at: p.frozen_at as number, unfrozen_at: p.unfrozen_at as number } : null;
     }
     if (kind !== "session" && kind !== "thread" && kind !== "memory") return null;
-    return hasNeeded(parsed as Record<string, unknown>, NEEDED[kind]) ? (parsed as SyncPayload) : null;
+    const record = { ...parsed } as Record<string, unknown>;
+    // That a thread is private counts, whatever else is wrong with its record.
+    if (kind === "thread" && record.private === true) for (const name of NEEDED.thread.numbers) if (!isTime(record[name])) record[name] = 0;
+    return hasNeeded(record, NEEDED[kind]) ? (record as unknown as SyncPayload) : null;
   } catch {
     return null;
   }

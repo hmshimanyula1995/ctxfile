@@ -23,7 +23,9 @@ export default function Connectors() {
       <h2>file</h2>
       <p>
         Walks the project from your configured root and leaves out what Git ignores: by every{" "}
-        <code>.gitignore</code> in it, <code>.git/info/exclude</code> and your own global ignore file. It honors your{" "}
+        <code>.gitignore</code> in it, <code>.git/info/exclude</code> and your own global ignore file. For a folder
+        inside a larger repository, the <code>.gitignore</code> files above it count too, unless they leave out the
+        whole folder you opened. It honors your{" "}
         <code>include</code>/<code>exclude</code> patterns. Denied paths (<code>.env*</code>, key files,
         credential files) are never read at all. Files are selected by rank (plan docs → README → manifests →
         entry points → recently modified), capped per file at <code>maxFileTokens</code> with head+tail

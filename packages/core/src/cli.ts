@@ -506,6 +506,11 @@ function warnIfReadable(relayUrl: string): void {
   console.error("ctxfile: warning: this address starts with http://, so whoever is on the way there can read the token, which opens the vault. Use https, or a private tunnel.");
 }
 
+function warnIfElsewhere(savedAt: string): void {
+  if (savedAt === DEFAULT_VAULT_CONFIG_PATH) return;
+  console.error(`ctxfile: another vault was set up on this computer in the meantime, and ctxfile uses that one. The token of this one is in ${savedAt}. To use it, move ${DEFAULT_VAULT_CONFIG_PATH} to a safe place and put that file there`);
+}
+
 /** The Sync vault client: create/join a vault on a relay, then `ctxfile sync`
     moves this project's sessions and threads through it, encrypted before
     upload. */
@@ -516,7 +521,7 @@ async function runVault(argv: string[]): Promise<void> {
     if (!args.relay || !args.name) throw new Error("vault create requires --relay <url> and --name <name>");
     const passphrase = requireVaultPassphrase();
     warnIfReadable(args.relay);
-    const { config, recoveryCode } = await createVault({
+    const { config, recoveryCode, savedAt } = await createVault({
       relayUrl: args.relay,
       name: args.name,
       mode: args.mode ?? "standard",
@@ -524,7 +529,8 @@ async function runVault(argv: string[]): Promise<void> {
       invite: process.env.CTXFILE_VAULT_INVITE?.trim(),
     });
     console.error(`ctxfile: vault "${config.name}" created (${config.mode}) at ${config.relayUrl}`);
-    console.error(`  config: ${DEFAULT_VAULT_CONFIG_PATH} (mode 600; the token inside is a secret)`);
+    console.error(`  config: ${savedAt} (mode 600; the token inside is a secret)`);
+    warnIfElsewhere(savedAt);
     if (config.mode === "standard") {
       console.error(`  chat apps connect to ${config.relayUrl.replace(/\/+$/, "")}/mcp with a token of their own, which the relay's operator makes:`);
       console.error(`    ctxfile-relay tokens create --vault ${config.vaultId} --name <app> --for app`);
@@ -559,9 +565,10 @@ async function runVault(argv: string[]): Promise<void> {
     }
     const recoveryCode = await requireRecoveryCode();
     const newPassphrase = requireVaultPassphrase();
-    const { config, recoveryCode: rotated } = await recoverVault({ relayUrl, token, recoveryCode, newPassphrase });
+    const { config, recoveryCode: rotated, savedAt } = await recoverVault({ relayUrl, token, recoveryCode, newPassphrase });
     console.error(`ctxfile: passphrase reset for vault "${config.name}" at ${config.relayUrl}`);
     console.error("  The old passphrase no longer unlocks the vault; the new one is CTXFILE_VAULT_PASSPHRASE.");
+    warnIfElsewhere(savedAt);
     console.error("");
     console.error("  NEW RECOVERY CODE (the previous code is now invalid; write this down):");
     console.error(`    ${rotated}`);
@@ -673,6 +680,10 @@ async function runThreads(argv: string[]): Promise<void> {
       const thread = store.listThreads(config.root).find((one) => one.id === id);
       if (off && thread?.private && !(await confirmOnTerminal(`Share "${singleLine(thread.title)}" again, with every agent, your vault, and all that was saved in the meantime?`))) {
         console.error(`ctxfile: thread #${id} stays private`);
+        return;
+      }
+      if (off && thread && !thread.private) {
+        console.error(`ctxfile: thread #${id} is public already, as far as this computer knows. If another one made it private, run ctxfile sync first`);
         return;
       }
       const changed = store.setThreadPrivate(config.root, id, !off);

@@ -210,7 +210,8 @@ ctxfile-relay keyring status --data-dir ~/ctxfile-relay   # which key each store
       </p>
       <p>
         One vault may store 512 MB, so that none fills the disk for the others. Set{" "}
-        <code>CTXFILE_RELAY_MAX_VAULT_MB</code> on the relay to change that; <code>0</code> means no limit.
+        <code>CTXFILE_RELAY_MAX_VAULT_MB</code> on the relay to change that; <code>0</code> means no limit. In a full
+        vault, deletions still go through, and <code>ctxfile sync</code> says how many records stayed on your computer.
       </p>
 
       <h2 id="tasks">Tasks through the vault</h2>

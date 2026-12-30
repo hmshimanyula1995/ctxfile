@@ -158,8 +158,8 @@ export const WAITS = 6;
 
 export class SyncClient {
   private unreadable = 0;
-  private tooLarge = 0;
-  private noRoom = 0;
+  /** The records that the relay didn't take, and in which version. */
+  private readonly refused = new Map<string, { version: number; why: "large" | "full" }>();
 
   constructor(
     private readonly local: LocalBlobSource,
@@ -188,17 +188,20 @@ export class SyncClient {
       where the relay's version replaced a local change. */
   async push(): Promise<{ pushed: number; conflicts: number }> {
     const done = { pushed: 0, conflicts: 0 };
+    this.refused.clear();
+    const progress = () => done.pushed + done.conflicts + this.refused.size;
+    let isAgain = false;
     for (let waits = 0; ; waits += 1) {
-      const before = done.pushed + done.conflicts;
+      const before = progress();
       try {
         await this.pushOnce(done);
-        const { noRoom } = this;
-        // A deletion that went out after them can have made room.
-        if (noRoom > 0 && done.pushed + done.conflicts > before) await this.pushOnce(done);
-        return done;
+        if (isAgain || this.count("full") === 0 || done.pushed === 0) return done;
+        // What went out after them can have made room.
+        isAgain = true;
+        for (const [id, { why }] of this.refused) if (why === "full") this.refused.delete(id);
       } catch (error) {
         if (!(error instanceof RelayBusyError)) throw error;
-        if (done.pushed + done.conflicts > before) waits = 0;
+        if (progress() > before) waits = 0;
         if (waits >= WAITS) throw error;
         await error.wait();
       }
@@ -206,22 +209,23 @@ export class SyncClient {
   }
 
   private async pushOnce(done: { pushed: number; conflicts: number }): Promise<void> {
-    this.tooLarge = this.noRoom = 0;
     const remote = new Map((await this.relay.list()).map((m) => [m.id, m]));
     // The merged records go first. They decide about the others: whether a
     // thread is private, whether it still takes tasks.
     const agreed = await this.agreed();
     const mayLeave = async ({ withheld, onlyWith, onlyOver = Infinity }: SyncEntry): Promise<boolean> =>
       withheld !== true && (onlyWith === undefined || (remote.get(await deriveBlobId(this.key, onlyWith))?.version ?? Infinity) < onlyOver);
-    for (const [id, entry] of await this.localEntries()) {
+    // Of each kind the deletions go first, as they make room.
+    const mine = async () => [...(await this.localEntries())].sort(([, a], [, b]) => Number(b.deleted) - Number(a.deleted));
+    for (const [id, entry] of await mine()) {
       if (!entry.merges || !(await mayLeave(entry))) continue;
-      const isStored = await this.unlessRefused(() => this.pushMerged(id, entry, remote.get(id)?.version ?? null, agreed.get(id)));
+      const isStored = await this.unlessRefused(id, entry, () => this.pushMerged(id, entry, remote.get(id)?.version ?? null, agreed.get(id)));
       if (isStored) done.pushed += 1;
     }
-    for (const [id, entry] of await this.localEntries()) {
+    for (const [id, entry] of await mine()) {
       if (entry.merges || !(await mayLeave(entry))) continue;
       const theirs = remote.get(id)?.version ?? null;
-      const outcome = await this.unlessRefused(() =>
+      const outcome = await this.unlessRefused(id, entry, () =>
         entry.baseVersion !== undefined ? this.pushArbitrated(id, entry, theirs) : this.pushNewer(id, entry, theirs)
       );
       if (outcome === "stored") done.pushed += 1;
@@ -229,13 +233,19 @@ export class SyncClient {
     }
   }
 
-  /** One record that the relay has no place for doesn't keep the others here. */
-  private async unlessRefused<T>(push: () => Promise<T>): Promise<T | null> {
+  private count(why: "large" | "full"): number {
+    return [...this.refused.values()].filter((one) => one.why === why).length;
+  }
+
+  /** One record that the relay has no place for doesn't keep the others here. It isn't sent twice: the relay counts
+      what it refuses too, and would soon take nothing at all for a while. */
+  private async unlessRefused<T>(id: string, { version }: SyncEntry, push: () => Promise<T>): Promise<T | null> {
+    if (this.refused.get(id)?.version === version) return null;
     try {
       return await push();
     } catch (error) {
-      if (error instanceof RecordTooLargeError) this.tooLarge += 1;
-      else if (error instanceof VaultFullError) this.noRoom += 1;
+      if (error instanceof RecordTooLargeError) this.refused.set(id, { version, why: "large" });
+      else if (error instanceof VaultFullError) this.refused.set(id, { version, why: "full" });
       else throw error;
       return null;
     }
@@ -365,13 +375,14 @@ export class SyncClient {
 
   /** Pull first (so local state has seen the freshest remote), then push. */
   async sync(): Promise<SyncResult> {
-    this.unreadable = this.tooLarge = this.noRoom = 0;
+    this.unreadable = 0;
     const applied = await this.pull();
     const result = await this.push();
     // A source that tallies replaced local changes counts both kinds: found on
     // pull, and found by a refused push (whose remote apply it also saw).
     const conflicts = this.local.takeConflicts ? this.local.takeConflicts() : result.conflicts;
-    const { unreadable, tooLarge, noRoom } = this;
+    const { unreadable } = this;
+    const [tooLarge, noRoom] = [this.count("large"), this.count("full")];
     return { pushed: result.pushed, applied, conflicts, ...(unreadable > 0 ? { unreadable } : {}), ...(tooLarge > 0 ? { tooLarge } : {}), ...(noRoom > 0 ? { noRoom } : {}) };
   }
 }

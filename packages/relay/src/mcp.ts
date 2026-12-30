@@ -755,6 +755,7 @@ export function createVaultMcpServer(options: VaultServerOptions): McpServer {
         const existingThread = v.threads.find((t) => t.title.toLowerCase() === key);
         const title = existingThread?.title ?? redact(clean.thread.trim());
         const task = createTaskRecord({ ...clean, thread: title }, { now, postedBy: actor });
+        await touchThread(db, keyring, vault, title, now, true);
         if (!(await writeTask(db, keyring, vault, task, null))) {
           return { ok: false as const, error: "could not store the task (id collision); retry once" };
         }

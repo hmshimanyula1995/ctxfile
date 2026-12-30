@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -101,6 +101,25 @@ describe("SnapshotCache", () => {
     const files = readdirSync(path.dirname(dbPath)).filter((name) => !name.endsWith("-shm")).map((name) => readFileSync(path.join(path.dirname(dbPath), name), "latin1")).join("");
     expect(files).not.toContain("velvet plan");
     expect([cache.latest(at("project", "b"), 60_000)?.plan, cache.latest(at("proj"), 60_000)?.plan]).toEqual(["plan B", "plan C"]);
+  });
+
+  it("goes from every place where ctxfile keeps data", () => {
+    const [root, around] = [path.join(path.sep, "work", "shop", "till"), path.join(path.sep, "work", "shop")];
+    const general = path.join(os.homedir(), ".ctxfile");
+    mkdirSync(general, { recursive: true });
+    const elsewhere = new SnapshotCache(path.join(general, "cache.db"));
+    const store = new IngestStore(path.join(path.dirname(dbPath), "ingest.db"));
+    try {
+      for (const project of [around, path.sep, path.join(path.sep, "work", "other")]) elsewhere.save(project, makeContext(project, "the velvet plan"));
+      const input = ingestInputSchema.parse({ ctxfile_ingest_schema: "2", source: { harness: "codex" }, session: { session_id: "x", summary: "s", thread: "Till" } });
+      const { threadId } = store.ingest(root, input);
+      expect(store.setThreadPrivate(root, threadId!, true)).toBe(true);
+      expect([around, path.sep, path.join(path.sep, "work", "other")].map((project) => elsewhere.latest(project, 60_000) !== null)).toEqual([false, false, true]);
+    } finally {
+      store.close();
+      elsewhere.close();
+      rmSync(general, { recursive: true, force: true });
+    }
   });
 
   it("goes when the user removes a session, makes a thread private or saves into one", () => {

@@ -131,7 +131,8 @@ ctxfile resume            # re-enable`}</code>
       <p>
         The <Link href="/docs/automatic">Behavior Layer</Link>: agents checkpoint on their own, announced
         every time. <code>ctxfile threads private &lt;id&gt;</code> excludes a single thread from
-        auto-capture. <code>--off</code> shares it again and asks you first.
+        auto-capture. <code>--off</code> shares it again and asks you first. If you made it private on another
+        computer, run <code>ctxfile sync</code> here before that.
       </p>
 
       <h2>ctxfile serve</h2>

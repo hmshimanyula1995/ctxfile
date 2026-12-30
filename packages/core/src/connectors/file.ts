@@ -5,8 +5,10 @@ import ignore, { type Ignore } from "ignore";
 import { estimateTokens, truncateToTokens } from "../engine/tokens.js";
 import type { KeyFile } from "../engine/types.js";
 import { ownDataIn } from "../own-data.js";
-import { gitIn } from "../project-git.js";
+import { isWithin, realPath } from "../paths.js";
+import { closedGit, gitIn, type RunGit } from "../project-git.js";
 import { isDeniedPath, redactContent } from "../redact.js";
+import { isOwnRepository } from "./git.js";
 import { isAiderHistory, toolChatsIn } from "./tool-chats.js";
 import type { Connector, SnapshotInput } from "./types.js";
 
@@ -69,18 +71,20 @@ function looksBinary(absPath: string, relPath: string): boolean {
 interface IgnoreRules {
   dir: string;
   patterns: Ignore;
+  /** For rules of a folder around the project: the way from there to it. */
+  above?: string;
 }
 
 /** Whether these rules leave a file or folder out. The first that says anything about it decides. */
 function isIgnored(rel: string, isFolder: boolean, rules: IgnoreRules[]): boolean {
-  for (const { dir, patterns } of rules) {
-    const { ignored, unignored } = patterns.test(`${dir === "" ? rel : rel.slice(dir.length + 1)}${isFolder ? "/" : ""}`);
+  for (const { dir, patterns, above = "" } of rules) {
+    const { ignored, unignored } = patterns.test(`${above}${dir === "" ? rel : rel.slice(dir.length + 1)}${isFolder ? "/" : ""}`);
     if (ignored || unignored) return ignored;
   }
   return false;
 }
 
-function collectCandidates(root: string, rules: { ours: IgnoreRules; git: IgnoreRules }, includeMatcher: Ignore | null, isOwnData: (dirRel: string) => boolean): Candidate[] {
+function collectCandidates(root: string, rules: { ours: IgnoreRules; git: IgnoreRules[] }, includeMatcher: Ignore | null, isOwnData: (dirRel: string) => boolean): Candidate[] {
   const results: Candidate[] = [];
   const isChat = toolChatsIn(root);
   /** `around` are the rules of the folders around this one, the closest first, as they count in git. */
@@ -95,7 +99,7 @@ function collectCandidates(root: string, rules: { ours: IgnoreRules; git: Ignore
     }
     const here = readPatterns(path.join(dirAbs, ".gitignore"));
     const within = here === null ? around : [{ dir: dirRel, patterns: ignore().add(here) }, ...around];
-    const all = [rules.ours, ...within, rules.git];
+    const all = [rules.ours, ...within, ...rules.git];
     for (const entry of entries) {
       const rel = dirRel ? `${dirRel}/${entry.name}` : entry.name;
       // Never follow symlinks: they could point outside the declared root
@@ -136,22 +140,44 @@ function readPatterns(file: string, look: typeof lstatSync = lstatSync): string 
   }
 }
 
-/** What git ignores beside the .gitignore files: by the user's own list for all projects, and by the one kept in .git. */
-async function gitPatterns(root: string): Promise<Ignore> {
-  const git = gitIn(root);
-  const ask = async (...question: string[]): Promise<string | null> => {
-    try {
-      return (await git(question)).replace(/\r?\n$/, "");
-    } catch {
-      return null; // not set, no git, or not a git project
-    }
-  };
+/** The repository a project is or lies in, as far as it counts: one that names this folder as its own. */
+async function repositoryOf(root: string): Promise<{ way: string; exclude: Ignore } | null> {
+  try {
+    const ask = async (git: RunGit, ...question: string[]): Promise<string> => (await git(["rev-parse", ...question])).replace(/\r?\n$/, "");
+    const here = await closedGit(gitIn(root));
+    const [top, way] = await Promise.all([ask(here, "--show-toplevel"), ask(here, "--show-prefix")]);
+    if (!isWithin(realPath(root), realPath(top))) return null;
+    const git = await closedGit(gitIn(top));
+    if (!(await isOwnRepository(git, top))) return null;
+    const [file, shared] = (await Promise.all([ask(git, "--git-path", "info/exclude"), ask(git, "--git-common-dir")])).map((answer) => path.resolve(top, answer)) as [string, string];
+    // The file may be no link, and neither may the folder it is in.
+    return { way, exclude: ignore().add((isWithin(realPath(file), realPath(shared)) ? readPatterns(file) : null) ?? "") };
+  } catch {
+    return null; // no git, or not a git project
+  }
+}
+
+/** What git ignores beside the .gitignore files in the project, the closest first: by those of the folders around it in its
+    repository, by the list kept in .git, and by the user's own list for all projects. */
+async function gitRules(root: string): Promise<IgnoreRules[]> {
   // Only what the user set: the project's settings could name any file.
-  const [own, inGit] = await Promise.all([ask("config", "--global", "--includes", "--type=path", "--get", "core.excludesFile"), ask("rev-parse", "--git-path", "info/exclude")]);
-  const all = own ?? path.join(process.env.XDG_CONFIG_HOME?.trim() || path.join(os.homedir(), ".config"), "git", "ignore");
-  return ignore()
-    .add(readPatterns(all, statSync) ?? "")
-    .add((inGit === null ? null : readPatterns(path.resolve(root, inGit))) ?? "");
+  const own = await gitIn(root)(["config", "--global", "--includes", "--type=path", "--get", "core.excludesFile"]).then(
+    (answer) => answer.replace(/\r?\n$/, ""),
+    () => path.join(process.env.XDG_CONFIG_HOME?.trim() || path.join(os.homedir(), ".config"), "git", "ignore") // not set
+  );
+  const everywhere = ignore().add(readPatterns(own, statSync) ?? "");
+  const repository = await repositoryOf(root);
+  if (repository === null) return [{ dir: "", patterns: everywhere }];
+  const { way, exclude } = repository;
+  const folders = way.split("/").filter(Boolean);
+  const around = folders.map((_, up): IgnoreRules => {
+    const patterns = readPatterns(path.join(root, ...Array<string>(up + 1).fill(".."), ".gitignore"));
+    return { dir: "", patterns: ignore().add(patterns ?? ""), above: `${folders.slice(folders.length - up - 1).join("/")}/` };
+  });
+  const rules = [...around, { dir: "", patterns: exclude, above: way }, { dir: "", patterns: everywhere, above: way }];
+  // Whoever opens a folder that the ones around it ignore wants to work in it all the same.
+  const isLeftOut = way !== "" && rules.some(({ patterns, above = "" }) => patterns.test(above).ignored);
+  return isLeftOut ? [{ dir: "", patterns: everywhere }] : rules;
 }
 
 export const fileConnector: Connector = {
@@ -162,7 +188,7 @@ export const fileConnector: Connector = {
   },
 
   async snapshot({ config, budget }: SnapshotInput) {
-    const rules = { ours: { dir: "", patterns: ignore().add(config.exclude) }, git: { dir: "", patterns: await gitPatterns(config.root) } };
+    const rules = { ours: { dir: "", patterns: ignore().add(config.exclude) }, git: await gitRules(config.root) };
     // include is an allowlist: when non-empty, only matching files are kept.
     const includeMatcher = config.include.length > 0 ? ignore().add(config.include) : null;
     const candidates = collectCandidates(config.root, rules, includeMatcher, ownDataIn(config, config.root));

@@ -5,8 +5,8 @@ import { loadConfig } from "./config.js";
 import { confirmOnTerminal } from "./cli-tasks.js";
 import { forgetSnapshots } from "./storage/cache.js";
 import {
-  agreedDataFolders,
   allowSettings,
+  dataFolders,
   changeSessionSources,
   everywhereSources,
   SESSION_SOURCES,
@@ -97,7 +97,7 @@ export async function runSessions(argv: string[], { homedir, confirm = confirmOn
   const args = parse(argv, ["--everywhere"]);
   const [command = "list", ...named] = args.words;
   const everywhere = args.flags.has("--everywhere");
-  const { root, cacheDir, ownDir } = loadConfig({ root: args.root, configPath: args.configPath });
+  const { root, cacheDir } = loadConfig({ root: args.root, configPath: args.configPath });
   const where = everywhere ? "every project" : root;
   if (command === "list") {
     const before = everywhere ? everywhereSources(homedir) : sessionSources(root, homedir);
@@ -114,7 +114,7 @@ export async function runSessions(argv: string[], { homedir, confirm = confirmOn
   // The question can stay open for long, so the change is made to the choice as it is now.
   const now = changeSessionSources(everywhere ? "everywhere" : root, { [command]: chosen }, homedir);
   if (command === "off" && !everywhere) forgetSnapshots(cacheDir, root);
-  if (command === "off" && everywhere) for (const folder of new Set([cacheDir, ownDir, ...agreedDataFolders(homedir)])) forgetSnapshots(folder);
+  if (command === "off" && everywhere) for (const folder of new Set([cacheDir, ...dataFolders(homedir)])) forgetSnapshots(folder);
   out(`ctxfile: ${command === "on" ? "reading" : "no longer reading"} chats from ${chosen.join(", ")} for ${where}. On now: ${now.join(", ") || "none"}.`);
 }
 

@@ -4,6 +4,7 @@ import type Database from "better-sqlite3";
 import type { IngestArtifact, IngestDoor, IngestedSession, IngestInput, ThreadSummary } from "../ingest.js";
 import { ingestSessionId, isUnnamed, type UnnamedSave } from "../ingest.js";
 import { MEMORY_SCHEMA_VERSION } from "../memory.js";
+import { dataFolders } from "../permissions.js";
 import { redactContent } from "../redact.js";
 import { UserError } from "../user-error.js";
 import type { LocalBlobSource, SyncEntry } from "../sync/client.js";
@@ -329,6 +330,7 @@ export class IngestStore {
       for (const { id } of others) {
         this.db.prepare("UPDATE ingest_sessions SET thread_id = ? WHERE thread_id = ?").run(kept.id, id);
         this.db.prepare("UPDATE thread_events SET thread_id = ? WHERE thread_id = ?").run(kept.id, id);
+        this.db.prepare("UPDATE OR IGNORE removed_saves SET thread_id = ? WHERE thread_id = ?").run(kept.id, id);
         this.db.prepare("UPDATE memories SET thread_id = ? WHERE thread_id = ?").run(kept.id, id);
         this.db.prepare("UPDATE merged_threads SET thread_id = ? WHERE thread_id = ?").run(kept.id, id);
         this.db.prepare("INSERT INTO merged_threads (id, root, title, thread_id) SELECT id, root, title, ? FROM threads WHERE id = ?").run(kept.id, id);
@@ -459,6 +461,18 @@ export class IngestStore {
         root TEXT NOT NULL,
         title TEXT NOT NULL,
         thread_id INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS unnamed_saves (
+        session INTEGER NOT NULL,
+        at INTEGER NOT NULL,
+        PRIMARY KEY (session, at)
+      );
+      CREATE TABLE IF NOT EXISTS removed_saves (
+        harness TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        thread_id INTEGER NOT NULL,
+        at INTEGER NOT NULL,
+        PRIMARY KEY (harness, session_id, thread_id, at)
       );
       CREATE TABLE IF NOT EXISTS sync_skipped (
         blob_id TEXT PRIMARY KEY,
@@ -769,6 +783,7 @@ export class IngestStore {
           JSON.stringify(history.slice(0, HISTORY_CAP)),
           existing.id
         );
+      this.noteUnnamed(existing.id, sessionId, now);
       return {
         id: existing.id,
         sessionId,
@@ -811,6 +826,7 @@ export class IngestStore {
         now,
         now
       );
+    this.noteUnnamed(Number(info.lastInsertRowid), sessionId, now);
     return {
       id: Number(info.lastInsertRowid),
       sessionId,
@@ -819,6 +835,12 @@ export class IngestStore {
       threadId,
       threadTitle,
     };
+  }
+
+  /** Two chats that are saved with the very same words become one record. When each of them was saved is all that
+      tells which chats these were. */
+  private noteUnnamed(id: number, sessionId: string, at: number): void {
+    if (isUnnamed(sessionId)) this.db.prepare("INSERT OR IGNORE INTO unnamed_saves (session, at) VALUES (?, ?)").run(id, at);
   }
 
   /** Newest-first records for this project. */
@@ -841,27 +863,28 @@ export class IngestStore {
 
   /** The sessions in private threads, so that nobody shows them by another way. */
   privateSessionIds(root: string): string[] {
-    // Other tools count a chat in a folder of the project as one about the project, and so its own private threads count too.
-    const rows = this.db
-      .prepare(
-        "SELECT DISTINCT s.session_id FROM ingest_sessions s JOIN threads t ON t.id = s.thread_id WHERE (s.root = ? OR substr(s.root, 1, length(?)) = ?) AND t.private = 1 ORDER BY s.session_id"
-      )
-      .all(root, below(root), below(root)) as { session_id: string }[];
-    return rows.map((row) => row.session_id);
+    return [...new Set(this.privateSaves(root).map(({ session_id }) => session_id))];
   }
 
   /** The saves in private threads that don't say which chat they are from (see chatsOfUnnamedSaves). */
   unnamedPrivateSaves(root: string): UnnamedSave[] {
-    const rows = this.db
+    return this.privateSaves(root).flatMap(({ session_id, harness, at }) => (isUnnamed(session_id) ? [{ harness, at }] : []));
+  }
+
+  /** What was ever saved into private threads, and when. A session that was removed still says that there was such a
+      chat, but not by the time it was removed. */
+  private privateSaves(root: string): { session_id: string; harness: string; at: number }[] {
+    // Other tools count a chat in a folder of the project as one about the project, and so its own private threads count too.
+    return this.db
       .prepare(
-        `SELECT s.session_id, s.harness, s.ingested_at, s.updated_at, s.deleted FROM ingest_sessions s JOIN threads t ON t.id = s.thread_id
-         WHERE (s.root = ? OR substr(s.root, 1, length(?)) = ?) AND t.private = 1 ORDER BY s.id`
+        `WITH mine AS (SELECT id FROM threads WHERE (root = $root OR substr(root, 1, length($below)) = $below) AND private = 1)
+         SELECT session_id, harness, ingested_at AS at FROM ingest_sessions WHERE thread_id IN mine
+         UNION SELECT session_id, harness, updated_at FROM ingest_sessions WHERE thread_id IN mine AND deleted = 0
+         UNION SELECT s.session_id, s.harness, u.at FROM unnamed_saves u JOIN ingest_sessions s ON s.id = u.session WHERE s.thread_id IN mine
+         UNION SELECT session_id, harness, at FROM removed_saves WHERE thread_id IN mine
+         ORDER BY session_id, harness, at`
       )
-      .all(root, below(root), below(root)) as Pick<Row, "session_id" | "harness" | "ingested_at" | "updated_at" | "deleted">[];
-    // One that was removed still says that there was such a chat. When it was removed says nothing.
-    return rows
-      .filter(({ session_id }) => isUnnamed(session_id))
-      .flatMap(({ harness, ingested_at, updated_at, deleted }) => [...new Set([ingested_at, deleted ? ingested_at : updated_at])].map((at) => ({ harness, at })));
+      .all({ root, below: below(root) }) as { session_id: string; harness: string; at: number }[];
   }
 
   /** All threads for this project, most recently active first. */
@@ -896,7 +919,8 @@ export class IngestStore {
     return row ? rowToSession(row) : null;
   }
 
-  /** Marks a thread private (excluded from auto-capture) or public again. */
+  /** Marks a thread private (excluded from auto-capture) or public again. One that is public stays as it is: to say so
+      once more would win over another computer where it was made private meanwhile. */
   setThreadPrivate(root: string, threadId: number, isPrivate: boolean, now = Date.now()): boolean {
     // Always advance last_active by at least one tick so the change carries a
     // newer clock and syncs (thread sync blobs are versioned by last_active
@@ -906,9 +930,9 @@ export class IngestStore {
       .transaction(() => {
         const info = this.db
           .prepare(
-            "UPDATE threads SET private = ?, private_at = MAX(private_at + 1, ?), last_active = MAX(last_active + 1, ?) WHERE root = ? AND id = ? AND deleted = 0"
+            "UPDATE threads SET private = ?, private_at = MAX(private_at + 1, ?), last_active = MAX(last_active + 1, ?) WHERE root = ? AND id = ? AND deleted = 0 AND (private = 1 OR ? = 1)"
           )
-          .run(isPrivate ? 1 : 0, now, now, root, threadId);
+          .run(isPrivate ? 1 : 0, now, now, root, threadId, isPrivate ? 1 : 0);
         if (info.changes > 0 && !isPrivate) this.shareAgain(root, threadId);
         return info.changes > 0;
       })
@@ -917,9 +941,11 @@ export class IngestStore {
     return changed;
   }
 
-  /** The snapshots kept next to this store still hold what was just taken out of it. */
+  /** Snapshots still hold what was just taken out of this store. Those of a folder around the project can lie elsewhere. */
   private forgetSnapshots(root: string): void {
-    if (this.dbPath !== ":memory:") forgetSnapshots(path.dirname(this.dbPath), root);
+    if (this.dbPath === ":memory:") return;
+    const own = path.dirname(this.dbPath);
+    for (const folder of new Set([own, ...dataFolders()])) forgetSnapshots(folder, root);
   }
 
   /** What the vault got no details of while the thread was private is newer now than what it has. */
@@ -958,6 +984,14 @@ export class IngestStore {
         if (!row) return false;
         if (row.other_at > 0) {
           // What the vault has under this id is another session. A tombstone would remove that one.
+          this.db
+            .prepare(
+              `INSERT OR IGNORE INTO removed_saves (harness, session_id, thread_id, at)
+               SELECT harness, session_id, thread_id, ingested_at FROM ingest_sessions WHERE id = $id AND thread_id IS NOT NULL
+               UNION SELECT s.harness, s.session_id, s.thread_id, u.at FROM unnamed_saves u JOIN ingest_sessions s ON s.id = u.session WHERE s.id = $id AND s.thread_id IS NOT NULL`
+            )
+            .run({ id });
+          this.db.prepare("DELETE FROM unnamed_saves WHERE session = ?").run(id);
           this.db.prepare("DELETE FROM ingest_sessions WHERE id = ?").run(id);
           return true;
         }

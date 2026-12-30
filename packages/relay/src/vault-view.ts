@@ -184,6 +184,8 @@ export function writeSession(
 ): Promise<WrittenSession> {
   return withVaultLock(vault.id, async () => {
     const open: OpenVault = { db, vault, dataKey: unwrapDataKey(keyring, vault) };
+    const named = storedThreadTitle(input.thread_title ?? "");
+    if (named) await upsertThreadBlob(open, named, now, true);
     for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt += 1) {
       const written = await tryWriteSession(open, input, now);
       if (!written) continue;
@@ -318,8 +320,10 @@ async function tryWriteSession(open: OpenVault, input: WriteSessionInput, now: n
 }
 
 /** Creates a thread's record or notes that it was used. Should devices keep
-    changing it meanwhile, theirs stands: the thread is also known by its sessions. */
-async function upsertThreadBlob({ db, vault, dataKey }: OpenVault, title: string, now: number): Promise<void> {
+    changing it meanwhile, theirs stands: the thread is also known by its sessions.
+    What goes into a new thread waits for its record (`onlyNew`): a thread without
+    one could be made private on a device, and nobody else would hear of it. */
+async function upsertThreadBlob({ db, vault, dataKey }: OpenVault, title: string, now: number, onlyNew = false): Promise<void> {
   const blobId = await deriveBlobId(dataKey, `thread:${title.toLowerCase()}`);
   for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt += 1) {
     let payload: ThreadSyncPayload = {
@@ -332,6 +336,7 @@ async function upsertThreadBlob({ db, vault, dataKey }: OpenVault, title: string
       deleted: false,
     };
     const existing = db.getBlob(vault.id, blobId);
+    if (existing && onlyNew) return;
     if (existing) {
       try {
         const prior = parseSyncPayload(await decryptBlob(dataKey, existing.data, blobId));
@@ -348,7 +353,7 @@ async function upsertThreadBlob({ db, vault, dataKey }: OpenVault, title: string
       if (db.putBlobIf(vault.id, blobId, meta, data, existing?.meta.version ?? null) !== "conflict") return;
     } catch (error) {
       // What belongs to the thread is stored by now, and to say that it isn't would have it sent again.
-      if (error instanceof VaultFull) return;
+      if (existing && error instanceof VaultFull) return;
       throw error;
     }
   }
@@ -522,6 +527,6 @@ export async function writeTask(
 }
 
 /** Creates (or touches) the thread a relay-posted task belongs to. */
-export async function touchThread(db: RelayDb, keyring: KeyProvider, vault: VaultRow, title: string, now: number): Promise<void> {
-  await upsertThreadBlob({ db, vault, dataKey: unwrapDataKey(keyring, vault) }, title, now);
+export async function touchThread(db: RelayDb, keyring: KeyProvider, vault: VaultRow, title: string, now: number, onlyNew = false): Promise<void> {
+  await upsertThreadBlob({ db, vault, dataKey: unwrapDataKey(keyring, vault) }, title, now, onlyNew);
 }

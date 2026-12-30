@@ -1,4 +1,4 @@
-import { closeSync, lstatSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -117,9 +117,17 @@ describe("what is kept of a vault that is not finished", () => {
       saveVaultConfig(other, file);
       return relay(true)(input, init);
     };
-    await expect(create(true, { fetchImpl: meanwhile, invite: undefined })).rejects.toThrow(/set up on this computer in the meantime.*vault\.json\.v1/);
+    // The relay has the new vault by then, and only this run can tell its recovery code.
+    const made = await create(true, { fetchImpl: meanwhile });
+    expect(made).toMatchObject({ savedAt: `${file}.v1`, recoveryCode: expect.stringMatching(/\w{4}-/) });
     expect(loadVaultConfig(file)).toEqual(other);
     expect(loadVaultConfig(`${file}.v1`)).toMatchObject({ vaultId: "v1", token: "ctx_token-of-this-device" });
+    // It is finished, so nothing is left to ask for once more. And what was kept beside stays as well.
+    rmSync(file);
+    const again = await create(true, { fetchImpl: meanwhile });
+    expect(again.savedAt).toMatch(/vault\.json\.v1\.[0-9a-f]{8}$/);
+    expect(readdirSync(path.dirname(file)).sort()).toEqual(["vault.json", "vault.json.v1", path.basename(again.savedAt)].sort());
+    if (process.platform !== "win32") expect(statSync(again.savedAt).mode & 0o777).toBe(0o600);
   });
 
   it("counts only for the relay it was meant for", async () => {

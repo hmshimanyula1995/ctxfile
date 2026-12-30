@@ -97,6 +97,44 @@ describe("fileConnector", () => {
     }
   });
 
+  it("leaves out in a folder of a repository what the whole repository does", async () => {
+    execFileSync("git", ["init", "-q"], { cwd: dir });
+    const app = path.join(dir, "packages", "app");
+    mkdirSync(path.join(app, "deep"), { recursive: true });
+    for (const file of ["a.local", "local.txt", "kept.txt", "deep/top.txt", "own.txt"]) writeFileSync(path.join(app, file), "only here");
+    writeFileSync(path.join(dir, ".gitignore"), "*.local\n/packages/app/own.txt\n");
+    writeFileSync(path.join(dir, "packages", ".gitignore"), "!a.local\n");
+    mkdirSync(path.join(dir, ".git", "info"), { recursive: true });
+    const exclude = path.join(dir, ".git", "info", "exclude");
+    writeFileSync(exclude, "/packages/app/local.txt\n/kept.txt\n/top.txt\n");
+    const read = async () => {
+      const { keyFiles } = await fileConnector.snapshot({ config: loadConfig({ root: app, env: {} }), budget: new TokenBudget(50_000) });
+      return keyFiles!.map((file) => file.path).sort();
+    };
+    expect(await read()).toEqual(["a.local", "deep/top.txt", "kept.txt"]);
+    // Whoever opens a folder that is ignored as a whole wants to work in it.
+    writeFileSync(exclude, "/packages/\n");
+    expect(await read()).toEqual(["a.local", "deep/top.txt", "kept.txt", "local.txt", "own.txt"]);
+  });
+
+  it.skipIf(process.platform === "win32")("takes no ignore list from where the project's .git leads", async () => {
+    const other = mkdtempSync(path.join(os.tmpdir(), "cb-files-other-"));
+    try {
+      for (const folder of [other, dir]) execFileSync("git", ["init", "-q"], { cwd: folder });
+      mkdirSync(path.join(other, ".git", "info"), { recursive: true });
+      writeFileSync(path.join(other, ".git", "info", "exclude"), "README.md\n");
+      const read = async () => (await snapshot()).keyFiles!.map((file) => file.path);
+      rmSync(path.join(dir, ".git", "info"), { recursive: true, force: true });
+      symlinkSync(path.join(other, ".git", "info"), path.join(dir, ".git", "info"));
+      expect(await read()).toContain("README.md");
+      rmSync(path.join(dir, ".git"), { recursive: true });
+      writeFileSync(path.join(dir, ".git"), `gitdir: ${path.join(other, ".git")}\n`);
+      expect(await read()).toContain("README.md");
+    } finally {
+      rmSync(other, { recursive: true, force: true });
+    }
+  });
+
   it("never reads denied paths like .env", async () => {
     const result = await snapshot();
     const paths = result.keyFiles!.map((f) => f.path);

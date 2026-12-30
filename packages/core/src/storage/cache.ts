@@ -58,7 +58,8 @@ export class SnapshotCache {
   /** Deletes the snapshots of a project, or of all, so that nothing of them stays in the file. Those of a folder around it can hold its chats too. */
   forget(root?: string): void {
     if (root === undefined) this.db.prepare("DELETE FROM snapshots").run();
-    else this.db.prepare("DELETE FROM snapshots WHERE root = ? OR substr(?, 1, length(root) + 1) = root || ?").run(root, root, path.sep);
+    // "/" ends with what stands between the names already.
+    else this.db.prepare("DELETE FROM snapshots WHERE root = $root OR substr($root, 1, length(rtrim(root, $sep)) + 1) = rtrim(root, $sep) || $sep").run({ root, sep: path.sep });
     this.compact();
   }
 

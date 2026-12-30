@@ -109,7 +109,8 @@ export default function Changelog() {
                   <code>claude mcp remove ctxfile</code> first.
                 </li>
                 <li>
-                  Snapshots leave out everything Git ignores, also by a <code>.gitignore</code> in a subfolder, and more
+                  Snapshots leave out everything Git ignores, also by a <code>.gitignore</code> in a subfolder or in the
+                  repository around your folder, and more
                   secrets are recognized: in JSON, under names like <code>DB_PASSWORD</code>, in addresses, and keys of
                   Stripe, Google, GitLab and npm.
                 </li>

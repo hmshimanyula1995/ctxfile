@@ -239,7 +239,7 @@ export function ingestSessionId(input: IngestInput): string {
 }
 
 /** Whether a session has the id it got above, so that nobody knows which chat it is from. */
-export const isUnnamed = (sessionId: string): boolean => /^sha-[0-9a-f]{16}$/.test(sessionId);
+export const isUnnamed = (sessionId: string): boolean => /^sha-[0-9a-f]{16}(~[0-9a-f]{12})*$/.test(sessionId);
 
 /** A save into a private thread that doesn't say which chat it is from. */
 export interface UnnamedSave {

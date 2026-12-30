@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadRelayConfig } from "../src/config.js";
 import { createRelayContext, startRelay, type RelayContext, type RunningRelay } from "../src/http.js";
 import { APP_SCOPES, DEVICE_SCOPES, RelayDb } from "../src/store.js";
-import { isThreadPrivate, loadView, unwrapDataKey } from "../src/vault-view.js";
+import { isThreadPrivate, loadView, unwrapDataKey, writeSession } from "../src/vault-view.js";
 import { operator } from "./support/operator.js";
 
 /** What a token may do with a vault, and how much a vault may take. */
@@ -168,6 +168,23 @@ describe("a vault", () => {
     expect(names).toEqual(["next", "small"]);
     told.mockRestore();
     desk.close();
+  });
+
+  it("never holds a session of a thread that it has no record of", async () => {
+    const row = ctx.db.getVault(vault.vaultId)!;
+    const record = await deriveBlobId(unwrapDataKey(ctx.keyring, row), "thread:new");
+    const outcomes = new Set<string>();
+    for (let room = 100; room <= 2_000; room += 100) {
+      for (const { id } of ctx.db.listBlobs(row.id)) ctx.db.db.prepare("DELETE FROM blobs WHERE vault_id = ? AND id = ?").run(row.id, id);
+      ctx.db.db.prepare("UPDATE vaults SET stored_bytes = 0 WHERE id = ?").run(row.id);
+      expect((await put(ID, 1, 100_000 - 200 - room)).status).toBe(200);
+      const input = { harness: "claude", session_id: "s", door: "save_session" as const, summary: "s", key_decisions: [], files_touched: [], open_items: [], gotchas: [], artifacts: [], handoff: false, thread_title: "New" };
+      const saved = await writeSession(ctx.db, ctx.keyring, row, input).then(() => true, () => false);
+      expect((await loadView(ctx.db, ctx.keyring, row)).sessions).toHaveLength(saved ? 1 : 0);
+      if (saved) expect(ctx.db.getBlob(row.id, record)).not.toBeNull();
+      outcomes.add(String(saved));
+    }
+    expect(outcomes.size).toBe(2);
   });
 
   it("takes no version that nothing could follow", async () => {
