@@ -14,22 +14,29 @@ private actor Engine {
     private let kept: [String]
     private let lost: [String]?
     private let broken: String?
+    private let failure: WorkspaceFailure
+    private let pause: Bool
     private let answer: @Sendable (Request) async throws -> Reply
 
-    init(checkpoint: UUID? = id, changed: Int? = nil, kept: [String] = [], lost: [String]? = nil, broken: String? = nil, answer: @escaping @Sendable (Request) async throws -> Reply = { _ in Reply(text: "Done") }) {
+    init(checkpoint: UUID? = id, changed: Int? = nil, kept: [String] = [], lost: [String]? = nil, broken: String? = nil, failure: WorkspaceFailure = .undo, pause: Bool = false, answer: @escaping @Sendable (Request) async throws -> Reply = { _ in Reply(text: "Done") }) {
         self.checkpoint = checkpoint
         self.changed = changed
         self.kept = kept
         self.lost = lost
         self.broken = broken
+        self.failure = failure
+        self.pause = pause
         self.answer = answer
     }
 
     func run(_ request: Request) async throws -> Reply {
         asked.append(request)
-        if request.action == broken { throw WorkspaceFailure.undo }
+        if request.action == broken { throw failure }
         switch request.action {
-        case "checkpoint": return Reply(checkpoint: checkpoint)
+        case "checkpoint":
+            // Copying goes on to its end, whatever happens meanwhile.
+            while pause, !Task.isCancelled { await Task.yield() }
+            return Reply(checkpoint: checkpoint)
         case "changes": return Reply(changes: [FileChange(path: "cart.ts", kind: .changed)], changed: changed)
         case "restore": return Reply(kept: kept, lost: lost)
         case "subscription": return try await answer(request)
@@ -165,6 +172,24 @@ private actor Engine {
     let last = try #require(model.active.messages.last)
     #expect(last.source == "Unfinished" && last.changes?.checkpoint == id && last.text.contains("cart.ts"))
     #expect(model.failures[.claude] == WorkspaceFailure.cancelled.message && model.draft == "Fix the cart")
+}
+
+@Test @MainActor func aProjectThatAnotherAgentIsChangingIsLeftAlone() async throws {
+    let model = try workspace(.edit)
+    let engine = Engine(broken: "checkpoint", failure: .busy)
+    await model.beginTurn(question: "Fix the cart") { try await engine.run($0) }?.value
+    #expect(await engine.calls == ["checkpoint"])
+    #expect(model.failures[.claude] == WorkspaceFailure.busy.message && model.draft == "Fix the cart")
+}
+
+@Test @MainActor func aStopRightAfterTheCopiesFreesTheProject() async throws {
+    let model = try workspace(.edit)
+    let engine = Engine(pause: true)
+    let task = try #require(model.beginTurn(question: "Fix the cart") { try await engine.run($0) })
+    while await !engine.calls.contains("checkpoint") { try await Task.sleep(for: .milliseconds(5)) }
+    model.stop()
+    await task.value
+    #expect(await engine.calls == ["checkpoint", "changes"])
 }
 
 @Test @MainActor func aProjectTooLargeForUndoSaysSoFirst() async throws {

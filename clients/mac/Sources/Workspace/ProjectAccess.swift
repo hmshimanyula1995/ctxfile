@@ -99,14 +99,20 @@ extension WorkspaceModel {
 
     /// Sets the project's files aside before an agent changes any. When there are too many the person hears it
     /// first, and only the next try goes on without. After any other trouble nothing is changed at all.
-    func protect(_ work: ProjectWork?, using run: ClientRun) async throws -> UUID? {
+    func protect(_ work: ProjectWork?, using run: @escaping ClientRun) async throws -> UUID? {
         guard let work, work.access.changesFiles else { return nil }
         let checkpoint: UUID?
-        do { checkpoint = try await run(Request(action: "checkpoint", root: work.root)).checkpoint } catch {
+        do { checkpoint = try await run(Request(action: "checkpoint", root: work.root)).checkpoint } catch WorkspaceFailure.busy {
+            throw WorkspaceFailure.busy
+        } catch {
             try Task.checkCancellation()
             throw WorkspaceFailure.noCheckpoint
         }
-        try Task.checkCancellation()
+        if Task.isCancelled {
+            // The project is taken from the copies on until its changes are listed, and others wait for it.
+            _ = await changes(since: checkpoint, in: work, using: run)
+            throw CancellationError()
+        }
         if checkpoint == nil, unprotected.insert(work.root).inserted { throw WorkspaceFailure.noUndo }
         return checkpoint
     }

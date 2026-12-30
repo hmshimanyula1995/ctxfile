@@ -359,11 +359,15 @@ async function alone(input: Input, services: DesktopServices, work: () => Promis
     process.exit(1);
   };
   if (action === "checkpoint") process.once("SIGTERM", leave);
-  const result = await work();
-  process.removeListener("SIGTERM", leave);
-  const goesOn = action === "checkpoint" ? !!result.checkpoint : isEdit && isHeld;
-  if (!goesOn) log.release();
-  return result;
+  let goesOn = false;
+  try {
+    const result = await work();
+    goesOn = action === "checkpoint" ? !!result.checkpoint : isEdit && isHeld;
+    return result;
+  } finally {
+    process.removeListener("SIGTERM", leave);
+    if (!goesOn) log.release();
+  }
 }
 
 export async function perform(raw: unknown, services: DesktopServices): Promise<Result> {
