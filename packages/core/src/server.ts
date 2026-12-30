@@ -166,6 +166,16 @@ export function createServerForRuntime(
   const savedHere = (store: IngestStore, result: IngestResult, named: string | undefined): IngestResult =>
     named || !result.threadTitle || !hiddenHere(store)(result.threadTitle) ? result : { ...result, threadTitle: null };
 
+  /** What the user should know about a save into a private thread that doesn't say which chat it is from. */
+  const unnamedNote = (store: IngestStore, { source, session }: IngestInput, { threadTitle }: IngestResult): string | null => {
+    if (surface !== "stdio" || session.session_id || !threadTitle || !store.threadIsPrivate(config.root, threadTitle)) return null;
+    const why = "Tell the user: this save has no session_id, so ctxfile can't tell which chat it is from.";
+    const tool = SESSION_SOURCES.find((name) => name === source.harness || `${name}-cli` === source.harness);
+    if (tool === "cursor") return `${why} It keeps back every Cursor chat about this project from now on, because Cursor doesn't say when a chat began.`;
+    if (tool) return `${why} It keeps back every ${TOOL_NAMES[tool]} chat about this project that was going on just now.`;
+    return source.harness.startsWith("custom:") ? `${why} If ctxfile reads the chats of this tool, this one can still show up in snapshots.` : null;
+  };
+
   /** The one-line inbox hint other tools append, or null when nothing waits. */
   const inboxLine = (): string | null => {
     if (ingest === null || !allowed("read:tasks")) return null;
@@ -365,6 +375,8 @@ export function createServerForRuntime(
           : 'Tip: include thread: "<name>" so this work is resumable by name from any client surface.'
       );
       lines.push("Stored locally, redacted, provenance-stamped; review with 'ctxfile ingest list'.");
+      const note = unnamedNote(ingest, input, result);
+      if (note !== null) lines.push(note);
       return {
         content: [{ type: "text", text: lines.join("\n") }],
         structuredContent: {
@@ -610,6 +622,7 @@ export function createServerForRuntime(
         return { content: [{ type: "text" as const, text: JSON.stringify({ stored: false, reason: outcome.skipped }) }] };
       }
       const { result } = outcome;
+      const unnamed = unnamedNote(ingest, parsed.data, result);
       return {
         content: [
           {
@@ -622,6 +635,7 @@ export function createServerForRuntime(
               thread: result.threadTitle,
               ...(result.directives ? { directives: describeDirectives(result.directives) } : {}),
               note: "Visible to agents on the next snapshot; review with 'ctxfile ingest list'.",
+              ...(unnamed === null ? {} : { private: unnamed }),
             }),
           },
         ],

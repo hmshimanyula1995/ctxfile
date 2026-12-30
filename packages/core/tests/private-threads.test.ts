@@ -6,6 +6,8 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../src/config.js";
+import { createSnapshotService } from "../src/engine/service.js";
+import { chatsOfUnnamedSaves } from "../src/ingest.js";
 import { allowSettings, setSessionSources, settingsRequest } from "../src/permissions.js";
 import { createRuntime, type Runtime } from "../src/runtime.js";
 import { createServerForRuntime } from "../src/server.js";
@@ -88,6 +90,37 @@ describe("a private thread", () => {
     const [chat] = (await runtime.service.getContext("full")).sessions!.filter(({ source }) => source === "aider");
     await call("save_session", { thread: PRIVATE, session_id: chat!.sessionId, harness: "aider", summary: "The plan." });
     expect((await call("get_context")).text).not.toContain("velvet plan");
+  });
+
+  it("keeps back the chats it can be from when a save doesn't say which one it is", async () => {
+    const now = Date.now();
+    const at = (minutes: number) => new Date(now + minutes * 60_000).toISOString();
+    const chat = (sessionId: string, from: number, to: number, source = "claude-code") => ({ source, sessionId, startedAt: at(from), lastActiveAt: at(to), turnCount: 1, digest: `chat ${sessionId}` });
+    const chats = [chat("yesterday", -1500, -1400), chat("this-one", -20, 1), chat("since-then", 5, 6), chat("elsewhere", -20, 1, "codex")];
+    runtime.service = createSnapshotService(config, {
+      cache: runtime.cache, summarizer: null, ingest: store(), homedir: home,
+      connectors: [{ name: "chats", isEnabled: () => true, snapshot: () => Promise.resolve({ sessions: chats }) }],
+    });
+    const { call } = await connect("stdio");
+    expect((await call("get_context")).text).toContain("chat this-one"); // now in the cache as well
+    const saved = await call("save_session", { thread: PRIVATE, harness: "claude-code", summary: "Not for others." });
+    expect(saved.text).toContain("can't tell which chat it is from. It keeps back every Claude Code chat");
+    const { text } = await call("get_context");
+    expect(text).not.toContain("chat this-one");
+    for (const other of ["yesterday", "since-then", "elsewhere"]) expect(text).toContain(`chat ${other}`);
+    // One that says so concerns no other chat, and needs no word about it.
+    expect((await call("save_session", { thread: PRIVATE, harness: "codex", session_id: "x", summary: "Me neither." })).text).not.toContain("Tell the user");
+    expect((await call("save_session", { thread: PRIVATE, harness: "cursor", summary: "Nor me." })).text).toContain("every Cursor chat about this project from now on");
+    expect((await call("ingest_context", { ctxfile_ingest_schema: "2", source: { harness: "custom:new-tool" }, session: { thread: PRIVATE, summary: "Me too." } })).text).toContain("can still show up");
+    expect((await call("save_session", { thread: "Work", harness: "claude-code", summary: "For everyone." })).text).not.toContain("Tell the user");
+  });
+
+  it("counts the last chat before a save when none was going on, and any that doesn't say when it began", () => {
+    const chat = (sessionId: string, startedAt: string | null, lastActiveAt: string | null) => ({ source: "cursor", sessionId, startedAt, lastActiveAt, turnCount: 1, digest: "" });
+    const found = (chats: ReturnType<typeof chat>[]) => [...chatsOfUnnamedSaves(chats, [{ harness: "cursor", at: Date.parse("2026-01-02T12:00:00Z") }])];
+    expect(found([chat("old", "2026-01-01T08:00:00Z", "2026-01-01T09:00:00Z"), chat("last", "2026-01-02T08:00:00Z", "2026-01-02T09:00:00Z")])).toEqual(["last"]);
+    expect(found([chat("unknown", null, "2026-01-05T09:00:00Z"), chat("later", "2026-01-03T08:00:00Z", null)])).toEqual(["unknown"]);
+    expect(found([])).toEqual([]);
   });
 
   it("leaves out every chat when ctxfile can't tell which are private", async () => {

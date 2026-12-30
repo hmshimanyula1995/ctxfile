@@ -238,6 +238,33 @@ export function ingestSessionId(input: IngestInput): string {
   return `sha-${hash}`;
 }
 
+/** Whether a session has the id it got above, so that nobody knows which chat it is from. */
+export const isUnnamed = (sessionId: string): boolean => /^sha-[0-9a-f]{16}$/.test(sessionId);
+
+/** A save into a private thread that doesn't say which chat it is from. */
+export interface UnnamedSave {
+  harness: string;
+  at: number;
+}
+
+/** A chat still counts as going on this long after its last words: an agent can work on without any. */
+const QUIET_MS = 30 * 60_000;
+
+/** The chats such saves can be from: those of the same tool that were going on then, or else the last one before.
+    What doesn't say when it began can have been going on. */
+export function chatsOfUnnamedSaves(chats: SessionDigest[], saves: UnnamedSave[]): Set<string> {
+  const time = (at: string | null, unknown: number): number => (at === null ? unknown : Date.parse(at) || unknown);
+  const found = new Set<string>();
+  for (const { harness, at } of saves) {
+    const begun = chats.filter(({ source, startedAt }) => source === harness && time(startedAt, 0) <= at);
+    const lastWords = ({ lastActiveAt }: SessionDigest): number => time(lastActiveAt, Infinity);
+    const goingOn = begun.filter((chat) => lastWords(chat) >= at - QUIET_MS);
+    const [last] = begun.sort((a, b) => lastWords(b) - lastWords(a));
+    for (const { sessionId } of goingOn.length > 0 ? goingOn : last ? [last] : []) found.add(sessionId);
+  }
+  return found;
+}
+
 /** Renders an ingest record as a SessionDigest so it rides the normal
     sessions surface, loudly labeled as agent-reported. */
 export function ingestToSessionDigest(record: IngestedSession, maxTokens = 2_000): SessionDigest {

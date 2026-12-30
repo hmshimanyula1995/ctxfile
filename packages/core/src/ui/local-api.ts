@@ -6,6 +6,7 @@ import type { Provider } from "../consult/providers.js";
 import { consultProject } from "../local-tools.js";
 import type { EncryptedStores } from "../memory/stores.js";
 import { agreedDataDir, allowSettings, changeSessionSources, SESSION_SOURCES, sessionSources, wholeAllowed, wholeRequest } from "../permissions.js";
+import { forgetSnapshots } from "../storage/cache.js";
 import { UserError } from "../user-error.js";
 import { openEventStream, readJsonBody, sendJson } from "./http.js";
 
@@ -85,7 +86,10 @@ async function route(deps: LocalApiDeps, req: IncomingMessage, res: ServerRespon
     if (!body) sendJson(res, 400, { error: "Choose from the tools in the list." });
     else {
       const { on, off = SESSION_SOURCES } = body;
-      sendJson(res, 200, { on: changeSessionSources(config.root, { on, off }, homedir) });
+      const before = sessionSources(config.root, homedir);
+      const now = changeSessionSources(config.root, { on, off }, homedir);
+      if (before.some((tool) => !now.includes(tool))) forgetSnapshots(config.cacheDir, config.root);
+      sendJson(res, 200, { on: now });
     }
     return true;
   }

@@ -1,6 +1,4 @@
-import { mkdirSync } from "node:fs";
-import path from "node:path";
-import Database from "better-sqlite3";
+import { openDatabase } from "./storage/database.js";
 import { UserError } from "./user-error.js";
 
 /** Another ctxfile holds the lock. */
@@ -18,8 +16,7 @@ export class BusyError extends UserError {
  * returns.
  */
 export function withLock<T>(file: string, patience: number, work: () => T): T {
-  mkdirSync(path.dirname(file), { recursive: true });
-  const lock = new Database(file, { timeout: patience });
+  const lock = openDatabase(file, { timeout: patience });
   try {
     return lock.transaction(work).exclusive();
   } catch (error) {

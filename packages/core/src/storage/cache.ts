@@ -1,14 +1,19 @@
-import { mkdirSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
-import Database from "better-sqlite3";
+import type Database from "better-sqlite3";
 import type { ContextObject } from "../engine/types.js";
+import { openDatabase } from "./database.js";
+
+/** As many as the dashboard shows of a project. */
+const KEPT = 20;
+/** Room that deleted snapshots leave in the file is given back from here on, in bytes. */
+const MUCH_ROOM = 8 * 1024 * 1024;
 
 export class SnapshotCache {
   private readonly db: Database.Database;
 
   constructor(dbPath: string) {
-    mkdirSync(path.dirname(dbPath), { recursive: true });
-    this.db = new Database(dbPath);
+    this.db = openDatabase(dbPath);
     this.db.pragma("journal_mode = WAL");
     // agent_id namespaces entries per AI-employee identity;
     // v1 has a single implicit agent, "default".
@@ -38,6 +43,32 @@ export class SnapshotCache {
     this.db
       .prepare("INSERT INTO snapshots (root, agent_id, config_fp, created_at, json) VALUES (?, ?, ?, ?, ?)")
       .run(root, agentId, configFingerprint, Date.now(), JSON.stringify(ctx));
+    // Of every project: earlier versions kept them all.
+    this.db
+      .prepare(
+        `DELETE FROM snapshots WHERE id IN (SELECT id FROM (
+           SELECT id, ROW_NUMBER() OVER (PARTITION BY root, agent_id ORDER BY created_at DESC, id DESC) AS place FROM snapshots
+         ) WHERE place > ?)`
+      )
+      .run(KEPT);
+    const size = (name: string): number => Number(this.db.pragma(name, { simple: true }));
+    if (size("freelist_count") * size("page_size") > MUCH_ROOM) this.compact();
+  }
+
+  /** Deletes the snapshots of a project, or of all, so that nothing of them stays in the file. */
+  forget(root?: string): void {
+    if (root === undefined) this.db.prepare("DELETE FROM snapshots").run();
+    else this.db.prepare("DELETE FROM snapshots WHERE root = ?").run(root);
+    this.compact();
+  }
+
+  private compact(): void {
+    try {
+      this.db.exec("VACUUM");
+      this.db.pragma("wal_checkpoint(TRUNCATE)");
+    } catch {
+      // Another ctxfile is at it; the next one makes up for it.
+    }
   }
 
   latest(root: string, maxAgeMs: number, configFingerprint = "", agentId = "default"): ContextObject | null {
@@ -94,5 +125,21 @@ export class SnapshotCache {
 
   close(): void {
     this.db.close();
+  }
+}
+
+/** Snapshots hold what the user has just removed, closed or made private, so they go too: of this project, or of all. */
+export function forgetSnapshots(cacheDir: string, root?: string): void {
+  const file = path.join(cacheDir, "cache.db");
+  if (!existsSync(file)) return;
+  try {
+    const cache = new SnapshotCache(file);
+    try {
+      cache.forget(root);
+    } finally {
+      cache.close();
+    }
+  } catch (error) {
+    console.error(`ctxfile: could not clear the saved snapshots: ${error instanceof Error ? error.message : String(error)}`);
   }
 }

@@ -4,7 +4,9 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runAllow, runCleanup, runSessions } from "../src/cli-access.js";
 import { loadConfig } from "../src/config.js";
+import type { ContextObject } from "../src/engine/types.js";
 import { SESSION_SOURCES, sessionSources, setSessionSources, settingsAllowed } from "../src/permissions.js";
+import { SnapshotCache } from "../src/storage/cache.js";
 
 describe("what the user allows from the terminal", () => {
   let home: string;
@@ -66,6 +68,22 @@ describe("what the user allows from the terminal", () => {
   });
 
   describe("ctxfile sessions", () => {
+    it("deletes the snapshots that can hold what is closed now", async () => {
+      const cache = new SnapshotCache(path.join(loadConfig({ root }).cacheDir, "cache.db"));
+      const kept = () => [root, "/another"].map((project) => cache.latest(project, 60_000) !== null);
+      try {
+        for (const project of [root, "/another"]) cache.save(project, { meta: { tokensUsed: 1 } } as ContextObject);
+        await runSessions(["on", "--root", root], deps());
+        expect(kept()).toEqual([true, true]);
+        await runSessions(["off", "codex", "--root", root], deps());
+        expect(kept()).toEqual([false, true]);
+        await runSessions(["off", "codex", "--everywhere"], deps());
+        expect(kept()).toEqual([false, false]);
+      } finally {
+        cache.close();
+      }
+    });
+
     it("turns tools on after a yes, off without one, and lists them", async () => {
       await runSessions(["on", "codex", "aider", "--root", root], deps());
       expect(sessionSources(root, home)).toEqual(["codex", "aider"]);

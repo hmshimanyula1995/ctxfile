@@ -1,8 +1,10 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { ingestInputSchema } from "../src/ingest.js";
 import { SnapshotCache } from "../src/storage/cache.js";
+import { IngestStore } from "../src/storage/ingest-store.js";
 import type { ContextObject } from "../src/engine/types.js";
 
 function makeContext(root: string, plan: string | null = null): ContextObject {
@@ -68,6 +70,63 @@ describe("SnapshotCache", () => {
     cache.save("/project/a", makeContext("/project/a", "old"));
     cache.save("/project/a", makeContext("/project/a", "new"));
     expect(cache.latest("/project/a", 60_000)?.plan).toBe("new");
+  });
+
+  it("keeps the newest of each project, also where an earlier version kept them all", async () => {
+    const { default: Database } = await import("better-sqlite3");
+    const db = new Database(dbPath);
+    const insert = db.prepare("INSERT INTO snapshots (root, created_at, json) VALUES (?, ?, ?)");
+    db.transaction(() => {
+      for (let i = 0; i < 100; i += 1) for (const root of ["/project/a", "/project/b"]) insert.run(root, i, JSON.stringify(makeContext(root, "x".repeat(100_000))));
+    })();
+    const size = () => statSync(dbPath).size;
+    db.pragma("wal_checkpoint(TRUNCATE)");
+    const before = size();
+    cache.save("/project/a", makeContext("/project/a", "newest"));
+    expect(db.prepare("SELECT root, COUNT(*) AS n FROM snapshots GROUP BY root").all()).toEqual([{ root: "/project/a", n: 20 }, { root: "/project/b", n: 20 }]);
+    expect(cache.latest("/project/a", 60_000)?.plan).toBe("newest");
+    expect(size()).toBeLessThan(before / 3);
+    db.close();
+  });
+
+  it("leaves nothing of a project in the file that it should forget", () => {
+    cache.save("/project/a", makeContext("/project/a", "the velvet plan"));
+    cache.save("/project/b", makeContext("/project/b", "plan B"));
+    cache.forget("/project/a");
+    // Windows doesn't let anyone read the third file while it is in use. It holds no text.
+    const files = readdirSync(path.dirname(dbPath)).filter((name) => !name.endsWith("-shm")).map((name) => readFileSync(path.join(path.dirname(dbPath), name), "latin1")).join("");
+    expect(files).not.toContain("velvet plan");
+    expect(cache.latest("/project/b", 60_000)?.plan).toBe("plan B");
+  });
+
+  it("goes when the user removes a session, makes a thread private or saves into one", () => {
+    const store = new IngestStore(path.join(path.dirname(dbPath), "ingest.db"));
+    const root = "/project/a";
+    const kept = () => cache.latest(root, 60_000) !== null;
+    const save = (thread: string) => {
+      const input = { ctxfile_ingest_schema: "2", source: { harness: "codex" }, session: { session_id: "s", summary: "x", thread } };
+      const { id, threadId } = store.ingest(root, ingestInputSchema.parse(input));
+      return { id, threadId: threadId! };
+    };
+    try {
+      const { threadId } = save("Work");
+      cache.save("/project/b", makeContext("/project/b"));
+      const steps: [string, () => unknown, boolean][] = [
+        ["saved", () => save("Work"), true],
+        ["made private", () => store.setThreadPrivate(root, threadId, true), false],
+        ["saved into the private one", () => save("Work"), false],
+        ["shared again", () => store.setThreadPrivate(root, threadId, false), true],
+        ["removed", () => store.remove(root, save("Work").id), false],
+      ];
+      for (const [name, step, stays] of steps) {
+        cache.save(root, makeContext(root));
+        step();
+        expect(kept(), name).toBe(stays);
+      }
+      expect(cache.latest("/project/b", 60_000)).not.toBeNull();
+    } finally {
+      store.close();
+    }
   });
 
   it("migrates a pre-agent_id database in place", async () => {

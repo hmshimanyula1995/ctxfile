@@ -1,4 +1,33 @@
-import type Database from "better-sqlite3";
+import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import Database from "better-sqlite3";
+
+function setMode(file: string, mode: number): void {
+  try {
+    chmodSync(file, mode);
+  } catch {
+    // Someone else's, or a file system without rights.
+  }
+}
+
+/** Makes a folder for ctxfile's data that only this user can look into. Of the ones that are there, only ~/.ctxfile is sure to be ctxfile's own. */
+export function makeDataFolder(dir: string): void {
+  if (!existsSync(dir)) {
+    mkdirSync(path.dirname(dir), { recursive: true });
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+  } else if (dir === path.join(os.homedir(), ".ctxfile") && lstatSync(dir).isDirectory()) setMode(dir, 0o700);
+}
+
+/** Opens a database that only this user can read, also when an earlier version left it open to others. */
+export function openDatabase(file: string, options?: Database.Options): Database.Database {
+  if (file === ":memory:") return new Database(file, options);
+  makeDataFolder(path.dirname(file));
+  // SQLite gives the files next to it the same rights.
+  if (!existsSync(file)) closeSync(openSync(file, "a", 0o600));
+  for (const each of [file, `${file}-wal`, `${file}-shm`]) if (existsSync(each)) setMode(each, 0o600);
+  return new Database(file, options);
+}
 
 /**
  * Prepares a connection for a store and creates or upgrades its tables. No
