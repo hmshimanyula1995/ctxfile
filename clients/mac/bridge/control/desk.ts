@@ -4,7 +4,7 @@ import { clean } from "../protection.js";
 import type { Direction, Driver, Element, Key, View, Window } from "./driver.js";
 import { address, asSaid, carries, isSaid, isSearch, isTrick, search, theirs, typedAddress } from "./addresses.js";
 import { isChat, opensFreely, reachOf, type Reach } from "./apps.js";
-import { choicesIn, filled, heldBy, isAddressBar, isField, isLookup, isSecretField, isSwitch, meaning, nameOf, seemsPrivate, typedBy, weight, written } from "./rules.js";
+import { choicesIn, filled, heldBy, isAddressBar, isField, isLookup, isSecretField, isSwitch, meaning, nameOf, seemsPrivate, setting, typedBy, weight, written } from "./rules.js";
 
 /** A refusal the agent can read. */
 export class Refused extends Error {}
@@ -99,7 +99,7 @@ function said({ element, value, text, unknown }: Content): string[] {
 function chosen({ element, isPressed }: Choice): string[] {
   const name = named(element);
   const value = element.value?.trim();
-  if (!isSwitch(element)) return [value ? "with " + whole(value) + " in " + name : "after changing " + name];
+  if (!isSwitch(element)) return [value ? "with " + whole(value) + " in " + name : "with " + name + " chosen"];
   if (!value) return isPressed ? ["after pressing " + name] : [];
   const isOn = !/^(?:0|false|off|no)$/i.test(value);
   if (/radio/i.test(element.role)) return isOn ? ["with " + name + " chosen"] : [];
@@ -250,7 +250,7 @@ export class Desk {
     this.hasRead = true;
     this.settle(window, view);
     const seen = this.choices.get(window.id) ?? new Map<string, { value?: string; isPressed: boolean }>();
-    for (const [name, { value }] of choicesIn(view.elements)) if (!seen.has(name)) seen.set(name, { value, isPressed: false });
+    for (const [name, element] of choicesIn(view.elements)) if (!seen.has(name)) seen.set(name, { value: setting(element), isPressed: false });
     this.choices.set(window.id, seen);
     return view;
   }
@@ -325,7 +325,7 @@ export class Desk {
   private changedChoices({ window, view }: Spot): Choice[] {
     return [...choicesIn(view.elements)].flatMap(([name, element]) => {
       const before = this.choices.get(window.id)?.get(name);
-      return before && (before.isPressed || before.value !== element.value) ? [{ element, isPressed: before.isPressed }] : [];
+      return before && (before.isPressed || before.value !== setting(element)) ? [{ element, isPressed: before.isPressed }] : [];
     });
   }
   private along(spot: Spot): string {

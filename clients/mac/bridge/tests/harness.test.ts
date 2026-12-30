@@ -40,15 +40,14 @@ beforeEach(() => {
   home = realpathSync(mkdtempSync(join(tmpdir(), "ctxfile-harness-")));
   root = join(home, "Garden-Planner");
   for (const name of ["Garden-Planner", "tideline", "tideline-web"]) mkdirSync(join(home, name));
-  runs = [];
-  finished = [];
-  entries = [];
+  // Lists of its own for each test: on a slow computer, what the last one started can still go on.
+  const [begun, over, noted] = [(runs = []), (finished = []), (entries = [])] as [typeof runs, typeof finished, typeof entries];
   const services = { clientHome: home, cacheDir: join(home, ".ctxfile"), request: () => Promise.reject(new Error("offline")) };
   harness = new Harness(
     services,
-    { changed: () => undefined, finished: (job) => finished.push(job), show, ...quiet },
-    (entry) => entries.push(entry),
-    (run) => new Promise((finish) => runs.push({ run, finish })),
+    { changed: () => undefined, finished: (job) => over.push(job), show, ...quiet },
+    (entry) => noted.push(entry),
+    (run) => new Promise((finish) => begun.push({ run, finish })),
   );
   for (const id of agentIDs) harness.availability[id] = "ready";
   const folders = ["Garden-Planner", "tideline", "tideline-web"].map((name) => join(home, name));
@@ -224,11 +223,12 @@ describe("changing files", () => {
 describe("the way back from a change", () => {
   const edit = { agents: ["claude"], task: "Fix the cart", access: "edit" };
   const services = () => ({ clientHome: home, cacheDir: join(home, ".ctxfile"), request: () => Promise.reject(new Error("offline")) });
-  const over = vi.fn<(job: Job) => void>();
+  let over = vi.fn<(job: Job) => void>();
   beforeEach(() => {
-    over.mockClear();
+    over = vi.fn();
     vi.mocked(checkpoint).mockClear();
-    harness = new Harness(services(), { changed: () => undefined, finished: (job) => finished.push(job), over, show, ...quiet }, undefined, (run) => new Promise((finish) => runs.push({ run, finish })));
+    const [started, ended] = [runs, finished];
+    harness = new Harness(services(), { changed: () => undefined, finished: (job) => ended.push(job), over, show, ...quiet }, undefined, (run) => new Promise((finish) => started.push({ run, finish })));
     harness.availability.claude = harness.availability.grok = "ready";
     harness.settings = { edits: true, control: false, memory: false, models: {}, discover: true, folders: [root], access: rights([root]), root };
     writeFileSync(join(root, "cart.ts"), "two hours of work\n");
@@ -264,6 +264,19 @@ describe("the way back from a change", () => {
     expect(over).toHaveBeenCalledTimes(2);
   });
 
+  it("isn't made where nobody else could see that the project is taken", async () => {
+    // A file where the notes about work go.
+    mkdirSync(join(home, ".ctxfile"), { recursive: true });
+    rmSync(join(home, ".ctxfile/voice-work"), { recursive: true, force: true });
+    writeFileSync(join(home, ".ctxfile/voice-work"), "");
+    await call("ask_agents", edit);
+    await vi.waitFor(() => expect(finished).toHaveLength(1));
+    expect(outcome(finished[0]!)).toMatch(/^Nothing was changed/);
+    expect(runs.every(({ run }) => run.access !== "edit")).toBe(true);
+    expect(await perform({ action: "checkpoint", root }, services())).toEqual({ error: "undo" });
+    expect(checkpoint).not.toHaveBeenCalled();
+  });
+
   it("starts nobody who was stopped while the files were being set aside", async () => {
     await call("ask_agents", edit);
     await call("stop_agents", { agents: [] });
@@ -274,6 +287,15 @@ describe("the way back from a change", () => {
 
   it("is missing in a project that is too large, which the user hears before anything is changed", async () => {
     vi.mocked(checkpoint).mockResolvedValue(undefined);
+    // Whoever stopped it while the files were looked at didn't hear anything.
+    let looked = () => {};
+    vi.mocked(checkpoint).mockImplementationOnce(() => new Promise((resolve) => (looked = () => resolve(undefined))));
+    await call("ask_agents", edit);
+    await call("stop_agents", { agents: [] });
+    looked();
+    await vi.waitFor(() => expect(over).toHaveBeenCalledOnce());
+    expect(over.mock.calls[0]?.[0].state).toBe("stopped");
+    finished.length = 0;
     await call("ask_agents", edit);
     await vi.waitFor(() => expect(finished).toHaveLength(1));
     expect(outcome(finished[0]!)).toMatch(/^Nothing was changed\. This project is too large for ctxfile to undo changes/);

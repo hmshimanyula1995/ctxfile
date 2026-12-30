@@ -310,14 +310,19 @@ export function isAddressBar(element: Element, all: Element[]): boolean {
 export const isSwitch = (element: Element) => ["checkbox", "radiobutton", "switch", "toggle"].includes(kind(element));
 const choices = new Set(["popupbutton", "menubutton", "checkbox", "radiobutton", "switch", "toggle", "slider", "incrementor"]);
 const state = ({ role, label, value }: Element) => [role, label, value];
-/** What can be set in a window. Each has a name of its own, also when several are called the same. */
+/** A menu that has no value of its own often shows what was chosen as its name. */
+const isNamedByChoice = (item: Element) => ["popupbutton", "menubutton"].includes(kind(item)) && !item.value?.trim();
+/** What something that can be set is set to. */
+export const setting = (item: Element): string | undefined => (isNamedByChoice(item) ? item.label : item.value);
+/** What can be set in a window. Each has a name of its own, also when several are called the same, and keeps it when it is set differently. */
 export function choicesIn(all: Element[]): Map<string, Element> {
   const found = new Map<string, Element>();
   for (const item of all) {
     if (!choices.has(kind(item))) continue;
+    const name = [item.role, isNamedByChoice(item) ? "" : item.label];
     let count = 0;
-    while (found.has([item.role, item.label, count].join("\0"))) count += 1;
-    found.set([item.role, item.label, count].join("\0"), item);
+    while (found.has([...name, count].join("\0"))) count += 1;
+    found.set([...name, count].join("\0"), item);
   }
   return found;
 }

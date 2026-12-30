@@ -449,6 +449,8 @@ export class Harness {
    */
   private async protect(folder = ""): Promise<Protection> {
     const store = join(this.cache, "undo");
+    // Whoever else could change files there has to be able to see that it is taken.
+    if (!this.work.holds(folder)) return { refused: "Nothing was changed, because ctxfile couldn’t note down that this project is being worked on. Check the free disk space." };
     try {
       const root = projectRoot(folder);
       const id = await checkpoint(root, store);
@@ -462,8 +464,10 @@ export class Harness {
         };
       }
       if (this.unprotected.has(root)) return {};
-      this.unprotected.add(root);
-      return { refused: "Nothing was changed. This project is too large for ctxfile to undo changes. Save your work, for example with a commit, and ask again to go on without undo." };
+      return {
+        refused: "Nothing was changed. This project is too large for ctxfile to undo changes. Save your work, for example with a commit, and ask again to go on without undo.",
+        told: () => this.unprotected.add(root),
+      };
     } catch {
       console.error("Files couldn’t be set aside");
       return { refused: "Nothing was changed, because the project’s files couldn’t be set aside for undo. Check the free disk space and that Git can read the project." };

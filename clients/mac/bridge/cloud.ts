@@ -38,6 +38,7 @@ export interface CloudResult {
   applied?: number;
   unreadable?: number;
   tooLarge?: number;
+  noRoom?: number;
 }
 
 /**

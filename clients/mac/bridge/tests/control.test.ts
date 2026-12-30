@@ -599,6 +599,13 @@ describe("working in a window", () => {
     expect(await question()).toBe(", with “Everyone” chosen and with “Work” in “From” and with “Private” turned off and after pressing “Tell the others”");
   });
 
+  it("names what a menu shows as its name when it was chosen", async () => {
+    add({ index: 10, role: "AXPopUpButton", label: "Only me" }, { index: 11, role: "AXPopUpButton", label: "Today" });
+    expect(await question()).toBe("");
+    edit(10, { label: "Everyone" })();
+    expect(await question()).toBe(", with “Everyone” chosen");
+  });
+
   it("stops when a choice on the form is another one, is gone or is new by the time the user has answered", async () => {
     const from: Element = { index: 11, role: "AXPopUpButton", label: "From", value: "Work", parent: 0 };
     const only: Element = { index: 12, role: "AXPopUpButton", label: "Only me", parent: 0 };

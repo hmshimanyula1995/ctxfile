@@ -74,6 +74,7 @@ struct Reply: Decodable, Sendable {
     var conflicts: Int?
     var unreadable: Int?
     var tooLarge: Int?
+    var noRoom: Int?
     var tasks: [ProjectTask]?
     var error: String?
     var sessionID: UUID?

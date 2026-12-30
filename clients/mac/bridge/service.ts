@@ -352,7 +352,8 @@ async function alone(input: Input, services: DesktopServices, work: () => Promis
   // Each of these is a program of its own, and the app that starts them goes on in between.
   const log = new WorkLog(join(services.cacheDir ?? join(services.clientHome ?? homedir(), ".ctxfile"), "voice-work"), process.ppid > 1 ? process.ppid : process.pid);
   const isHeld = log.holds(root);
-  if (action !== "changes" && !log.claim(root)) return { error: "busy" };
+  const claimed = action === "changes" ? "taken" : log.claim(root);
+  if (claimed !== "taken") return { error: claimed === "busy" ? "busy" : "undo" };
   // A stop ends the copying at once.
   const leave = () => {
     log.release();

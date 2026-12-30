@@ -106,7 +106,13 @@ extension WorkspaceModel {
         do { checkpoint = try await run(Request(action: "checkpoint", root: work.root)).checkpoint } catch WorkspaceFailure.busy {
             throw WorkspaceFailure.busy
         } catch {
-            try Task.checkCancellation()
+            if Task.isCancelled {
+                // The copies may have been finished, and only their number got lost with the stop. Asking what changed
+                // since frees the project, whatever the number.
+                let request = Request(action: "changes", root: work.root, checkpoint: UUID())
+                _ = await Task { try? await run(request) }.value
+                throw CancellationError()
+            }
             throw WorkspaceFailure.noCheckpoint
         }
         if Task.isCancelled {

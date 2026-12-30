@@ -31,11 +31,11 @@ private actor Engine {
 
     func run(_ request: Request) async throws -> Reply {
         asked.append(request)
+        while pause, request.action == "checkpoint", !Task.isCancelled { await Task.yield() }
         if request.action == broken { throw failure }
         switch request.action {
         case "checkpoint":
             // Copying goes on to its end, whatever happens meanwhile.
-            while pause, !Task.isCancelled { await Task.yield() }
             return Reply(checkpoint: checkpoint)
         case "changes": return Reply(changes: [FileChange(path: "cart.ts", kind: .changed)], changed: changed)
         case "restore": return Reply(kept: kept, lost: lost)
@@ -190,6 +190,18 @@ private actor Engine {
     model.stop()
     await task.value
     #expect(await engine.calls == ["checkpoint", "changes"])
+}
+
+@Test @MainActor func aStopThatLosesTheAnswerFreesTheProjectToo() async throws {
+    let model = try workspace(.edit)
+    // As the bridge does when it was stopped while its helper ended.
+    let engine = Engine(broken: "checkpoint", pause: true)
+    let task = try #require(model.beginTurn(question: "Fix the cart") { try await engine.run($0) })
+    while await !engine.calls.contains("checkpoint") { try await Task.sleep(for: .milliseconds(5)) }
+    model.stop()
+    await task.value
+    #expect(await engine.calls == ["checkpoint", "changes"])
+    #expect(model.notice == nil && model.failures[.claude] == WorkspaceFailure.cancelled.message)
 }
 
 @Test @MainActor func aProjectTooLargeForUndoSaysSoFirst() async throws {

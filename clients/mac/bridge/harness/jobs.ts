@@ -33,6 +33,8 @@ export interface Changes {
 export interface Protection {
   /** Why nothing may be changed yet. */
   refused?: string;
+  /** Called once the user hears that. After a stop they don't. */
+  told?: () => void;
   /** What changed since. Missing when that can't be taken back, and the user knows. */
   changes?: () => Promise<Changes | undefined>;
 }
@@ -236,7 +238,10 @@ export class Jobs {
         this.events.changed();
         if (job.state !== "working") this.events.over?.(job);
       }
-      if (undo?.refused && !signal.aborted) return this.settle(job, "failed");
+      if (undo?.refused && !signal.aborted) {
+        undo.told?.();
+        return this.settle(job, "failed");
+      }
     }
     if (signal.aborted) return;
     this.settle(job, job.replies.at(-1)?.text ? "done" : "failed");
