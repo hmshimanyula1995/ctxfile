@@ -195,10 +195,20 @@ describe("redactContent", () => {
 
   it("isn't held up by a file made to be slow to read", () => {
     const units = ["-----BEGIN PRIVATE KEY-----\n", "-----BEGIN A ", "eyJaaaaaaaaa-", "eyJaaaaaaaaa.aaaaaaaaa.", "sk-aaaa-", "://u:pppppp ", "password-", "a.password.", "token='", '"token": "aaaaaaaaaaaaaa ', "aws_secret_access_key "];
-    for (const unit of [...units, `-----BEGIN PRIVATE KEY-----${"a".repeat(600_000)}`, `"token": "${"a".repeat(600_000)}`]) {
-      const started = performance.now();
-      redactContent(unit.repeat(Math.ceil(500_000 / unit.length)));
-      expect(performance.now() - started, unit.slice(0, 30)).toBeLessThan(2_000);
-    }
+    const files: [string, (size: number) => string][] = [
+      ...units.map((unit): [string, (size: number) => string] => [unit, (size) => unit.repeat(Math.ceil(size / unit.length))]),
+      ...["-----BEGIN PRIVATE KEY-----", '"token": "'].map((start): [string, (size: number) => string] => [`${start} and one long word`, (size) => start + "a".repeat(size)]),
+    ];
+    // The best of three, since something else can get in between.
+    const time = (text: string): number =>
+      Math.min(
+        ...[1, 2, 3].map(() => {
+          const started = performance.now();
+          redactContent(text);
+          return performance.now() - started;
+        })
+      );
+    // How long it takes depends on the computer, but four times as much may take about four times as long, and not sixteen.
+    for (const [name, file] of files) expect(time(file(500_000)), name).toBeLessThan(9 * time(file(125_000)) + 100);
   });
 });
