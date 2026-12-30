@@ -57,6 +57,8 @@ struct Reply: Decodable, Sendable {
     var changed: Int?
     /// Files that weren't put back, because someone changed them since.
     var kept: [String]?
+    /// Files that weren’t put back, because there is no copy of them.
+    var lost: [String]?
     var registrations: [String: String]?
     var projects: [ProjectSummary]?
     var map: MemoryMap?

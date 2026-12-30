@@ -83,11 +83,12 @@ export function parseSwitchArgs(argv: string[]): SwitchArgs {
 }
 
 /** What didn't come along into the agent's own folder, for the agent and for the user. */
-function leftBehind({ changes, untracked, withheld }: Worktree): string[] {
+function leftBehind({ changes, untracked, withheld, elsewhere }: Worktree): string[] {
   return [
     ...(changes === "copied" ? ["Uncommitted changes were copied into it."] : []),
     ...(changes === "failed" ? ["Uncommitted changes could not be copied into it."] : []),
     ...(withheld > 0 ? [`Changes to ${withheld} ${withheld === 1 ? "file that can hold secrets" : "files that can hold secrets"} were not.`] : []),
+    ...(elsewhere > 0 ? [`Changes to ${elsewhere} ${elsewhere === 1 ? "file" : "files"} outside this project's folder were not.`] : []),
     ...(untracked > 0 ? [`${untracked} new ${untracked === 1 ? "file" : "files"} that git doesn't know ${untracked === 1 ? "is" : "are"} missing there.`] : []),
     "Files git ignores, such as installed packages or .env, are not in it.",
   ];
@@ -134,14 +135,14 @@ export async function runSwitch(argv: string[], deps: SwitchDeps = {}): Promise<
     return 0;
   }
 
-  out(`ctxfile: going on in ${TOOL_NAMES[args.to]} with "${chatTitle(handoff)}" from ${TOOL_NAMES[handoff.tool]} (${messages(handoff)}).`);
+  out(`ctxfile: going on in ${TOOL_NAMES[args.to]} with "${chatTitle(handoff.title)}" from ${TOOL_NAMES[handoff.tool]} (${messages(handoff)}).`);
   if (worktree) out(`ctxfile: it works in ${worktree.folder}, on branch ${worktree.branch}. ${leftBehind(worktree).join(" ")}`);
   const { folder, prompt } = keepHandover(
     homedir,
     {
       roots: [config.root, ...(worktree ? [worktree.cwd] : [])],
       request,
-      parts: [...handoff.before, { tool: handoff.tool, session: handoff.sessionId, root: config.root, title: chatTitle(handoff), chat: handoff.digest }],
+      parts: [...handoff.before, { tool: handoff.tool, session: handoff.sessionId, root: config.root, title: chatTitle(handoff.opening), chat: handoff.digest, at: Date.now() }],
     },
     text
   );

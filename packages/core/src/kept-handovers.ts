@@ -14,8 +14,11 @@ const part = z.object({
   session: z.string(),
   /** The project it is about. Its private threads and permissions are kept there, wherever the work goes on. */
   root: z.string(),
+  /** What the user asked for first in this very chat, not in one before it. */
   title: z.string(),
   chat: z.string(),
+  /** When it was handed over first. Its week isn't longer because the user switches again. */
+  at: z.number(),
 });
 const kept = z.object({
   /** The project, and the agent's own folder if it got one. It is given on nowhere else. */
@@ -79,7 +82,8 @@ export function keptHandover(homedir: string, text: string): KeptHandover | null
     const folder = path.join(folderOf(homedir), name);
     // Its time is over even when nothing has cleared it away yet.
     if (expired(folder)) return null;
-    return kept.parse(JSON.parse(readFileSync(path.join(folder, FILES[1]), "utf8")));
+    const { parts, ...rest } = kept.parse(JSON.parse(readFileSync(path.join(folder, FILES[1]), "utf8")));
+    return { ...rest, parts: parts.filter(({ at }) => Date.now() - at <= KEEP_MS) };
   } catch {
     return null;
   }

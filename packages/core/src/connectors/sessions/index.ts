@@ -70,16 +70,18 @@ export function createSessionConnectors(homedir?: string): Connector[] {
 export interface Handoff extends SessionDigest {
   /** The tool the chat was in. */
   tool: SessionSource;
-  /** What the user asked first, as text nobody has cleaned up. */
+  /** What the user asked first in this chat, as text nobody has cleaned up. */
   opening: string;
+  /** The same of the first chat in the row, which says best what it is all about. */
+  title: string;
   /** The chats this one took over with 'ctxfile switch', oldest first; only those the user lets out. */
   before: HandoverPart[];
 }
 
 export interface HandoffOptions {
   maxTokens: number;
-  /** The sessions of a project's private threads, which are given to nobody. */
-  hidden: (root: string) => ReadonlySet<string>;
+  /** The sessions of a project's private threads, which are given to nobody; null when that can't be told. */
+  hidden: (root: string) => ReadonlySet<string> | null;
   /** Whether a chat of this tool about that project may be given out as part of one that took it over. */
   earlier: (tool: SessionSource, root: string) => boolean;
   homedir?: string;
@@ -90,8 +92,8 @@ export const QUESTION = "A question from ctxfile ask.";
 
 /** Of the room for a chat, what the one before it may take. */
 const SHARE_BEFORE = 1 / 3;
-/** How many chats of a tool are looked at: at first the newest, and more only while all of them are no use. */
-const [FIRST_LOOK, LAST_LOOK] = [1, 512];
+/** How many chats of a tool are looked at: a few, since the file written last isn't always the chat used last. More only while all of them are no use. */
+const [FIRST_LOOK, LAST_LOOK] = [4, 256];
 
 /** The newest turns of the earlier chats, each with where it was. */
 function earlierChats(parts: HandoverPart[], room: number): HandoverPart[] {
@@ -107,6 +109,8 @@ function earlierChats(parts: HandoverPart[], room: number): HandoverPart[] {
 }
 
 const lastActive = ({ lastActiveAt }: SessionDigest): number => Date.parse(lastActiveAt ?? "") || 0;
+/** Tools write what they like there, so only a real time goes on. */
+const realTime = (at: string | null): string | null => (Number.isNaN(Date.parse(at ?? "")) ? null : new Date(at!).toISOString());
 
 /**
  * The newest chat about this project in any of these tools, as text for the
@@ -123,12 +127,13 @@ export async function newestHandoff(
   const root = realPath(config.root);
   /** A private chat can lie at the root of others, so with one of those nothing of the row is given out. */
   const allowed = (parts: HandoverPart[]): HandoverPart[] =>
-    parts.some((part) => hidden(part.root).has(part.session)) ? [] : parts.filter((part) => earlier(part.tool, part.root));
+    parts.some((part) => hidden(part.root)?.has(part.session) ?? true) ? [] : parts.filter((part) => earlier(part.tool, part.root));
   const here = hidden(config.root);
+  if (here === null) throw new Error("it can't be told which chats are private");
 
-  /** The newest chat of a tool among this many. */
-  const look = async (tool: SessionSource, maxSessions: number): Promise<Handoff | null> => {
-    const chats: (Pick<Handoff, "opening" | "before"> & { text: string })[] = [];
+  /** The newest chat of a tool among this many, and whether there are more. */
+  const look = async (tool: SessionSource, maxSessions: number): Promise<{ chat?: Handoff; more: boolean }> => {
+    const chats: (Pick<Handoff, "opening" | "title" | "before"> & { text: string })[] = [];
     // The connector gets a number in place of the text, since two chats can read the same.
     const digest = (turns: Turn[], room: number): string => {
       const [first, ...later] = turns;
@@ -140,26 +145,29 @@ export async function newestHandoff(
         ? buildHandoff([{ ...first, text: kept.request }, ...later], Math.floor(room * (1 - SHARE_BEFORE)))
         : buildHandoff(turns, room);
       const before = allowed(kept?.parts ?? []);
-      chats.push({ text, opening: before[0]?.title ?? kept?.request ?? first?.text ?? "", before });
+      const opening = kept?.request ?? first?.text ?? "";
+      chats.push({ text, opening, title: before[0]?.title ?? opening, before });
       return `handoff:${chats.length - 1}`;
     };
     const connector = CREATE[tool]({ maxSessions, maxTokensPerSession: maxTokens, digest });
-    if (!connector.isEnabled(config)) return null;
+    if (!connector.isEnabled(config)) return { more: false };
     const { sessions = [] } = await connector.snapshot({ config, budget: new TokenBudget(maxTokens) });
     const useful = sessions.flatMap((session): Handoff[] => {
       const chat = chats[Number(/^handoff:(\d+)$/.exec(session.digest)?.[1] ?? NaN)];
       if (!chat || here.has(session.sessionId) || chat.opening.startsWith(QUESTION)) return [];
-      return [{ ...session, tool, digest: chat.text, opening: chat.opening, before: chat.before }];
+      const { text, ...rest } = chat;
+      return [{ ...session, lastActiveAt: realTime(session.lastActiveAt), tool, digest: text, ...rest }];
     });
-    return useful.sort((a, b) => lastActive(b) - lastActive(a))[0] ?? null;
+    return { chat: useful.sort((a, b) => lastActive(b) - lastActive(a))[0], more: sessions.length >= maxSessions };
   };
 
   for (const tool of tools) {
     try {
-      let chat: Handoff | null = null;
-      // Some tools count empty chats too, so a short answer doesn't mean that there are no more.
-      for (let many = FIRST_LOOK; chat === null && many <= LAST_LOOK; many *= 8) chat = await look(tool, many);
-      if (chat !== null) found.push(chat);
+      for (let many = FIRST_LOOK; many <= LAST_LOOK; many *= 8) {
+        const { chat, more } = await look(tool, many);
+        if (chat) found.push(chat);
+        if (chat || !more) break;
+      }
     } catch (error) {
       failures.push(error);
     }

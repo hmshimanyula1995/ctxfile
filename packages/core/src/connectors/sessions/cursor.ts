@@ -224,7 +224,8 @@ function composerSessions(cursorUserDir: string, maxSessions: number, maxTokens:
 
     const bubbleText = db.prepare("SELECT value FROM cursorDiskKV WHERE key = ?");
     const sessions: SessionDigest[] = [];
-    for (const composer of composers.slice(0, maxSessions)) {
+    for (const composer of composers) {
+      if (sessions.length >= maxSessions) break;
       const headers = composer.fullConversationHeadersOnly;
       if (!composer.composerId || !Array.isArray(headers) || headers.length === 0) continue;
       const turns: Turn[] = [];

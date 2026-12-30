@@ -82,6 +82,7 @@ describe("installing a client", () => {
     ["went through somebody else on its way back", { way: [own, "https://example.org/", own] }, 2],
     ["never arrives", { way: Array<string>(20).fill(own) }, 6],
     ["is an error page", { way: [], status: 503 }, 1],
+    ["is only the beginning of the script", { way: [], status: 206 }, 1],
   ])("runs nothing that %s, and asks nobody else", async (_, options, times) => {
     const { services, asked } = serving(installs, options);
     expect(await perform({ action: "install", agent: "chatgpt" }, services)).toEqual({ error: "install" });
@@ -210,7 +211,7 @@ describe("limits of the plan", () => {
     program(
       "claude",
       `if (process.argv.includes("status")) console.log(JSON.stringify({ loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty" }));
-       else { console.log(${JSON.stringify(event("rejected", 1))}); console.log(JSON.stringify({ type: "result", subtype: "success", is_error: true, result: "You've hit your usage limit" })); process.exit(1); }`,
+       else { console.log(${JSON.stringify(event("rejected", 1))}); console.log(JSON.stringify({ type: "result", subtype: "success", is_error: true, result: "Kontingent erschöpft" })); process.exit(1); }`,
     );
     const answer = await perform({ action: "subscription", agent: "claude", text: "Hello", context: "" }, { clientHome: home, request: offline });
     const shared = JSON.parse(readFileSync(new URL("../../Tests/Fixtures/setup.json", import.meta.url), "utf8")) as { limited: object };

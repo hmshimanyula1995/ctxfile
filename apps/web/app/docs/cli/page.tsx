@@ -68,7 +68,8 @@ ctxfile switch --print "review this"    # to paste into any other tool`}</code><
         </li>
         <li>
           <code>--worktree</code> gives the agent a folder and a branch of its own next to the project, with your
-          uncommitted changes copied into it, so both agents can go on at once. Files git doesn&apos;t know or
+          uncommitted changes copied into it, so both agents can go on at once. If your project is one folder of a
+          larger repository, only the changes in that folder come along. Files git doesn&apos;t know or
           ignores are not copied, and neither are changes to files that can hold secrets, such as{" "}
           <code>.env</code>. The project&apos;s git hooks don&apos;t run. Afterwards ctxfile shows how to merge the
           branch or remove the folder.

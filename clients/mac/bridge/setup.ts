@@ -30,7 +30,8 @@ async function fetchInstaller(url: string, hosts: string[], request: FetchLike, 
     const target = response.status >= 300 && response.status < 400 ? response.headers.get("location") : null;
     next = target === null ? null : new URL(target, from).href;
   }
-  if (next !== null || !response?.ok) return;
+  // Any other success can mean that it is only a part.
+  if (next !== null || response?.status !== 200) return;
   const script = await response.text();
   // A sign-in page of a hotel's network, or a "not available here", comes without this line.
   const shell = /^#!(\/bin\/(?:ba)?sh)\s/.exec(script)?.[1];

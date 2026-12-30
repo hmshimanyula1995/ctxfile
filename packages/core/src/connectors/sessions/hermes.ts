@@ -83,10 +83,9 @@ export function createHermesConnector(options: HermesConnectorOptions = {}): Con
             `SELECT id, started_at, ended_at FROM sessions
              WHERE archived = 0
                AND (git_repo_root = ? OR cwd = ? OR substr(REPLACE(cwd, '\\', '/'), 1, length(?)) = ?)
-             ORDER BY COALESCE(ended_at, started_at) DESC
-             LIMIT ?`
+             ORDER BY COALESCE(ended_at, started_at) DESC`
           )
-          .all(root, root, below, below, maxSessions) as SessionRow[];
+          .all(root, root, below, below) as SessionRow[];
 
         const messageStmt = db.prepare(
           `SELECT role, content, timestamp FROM messages
@@ -97,6 +96,8 @@ export function createHermesConnector(options: HermesConnectorOptions = {}): Con
 
         const sessions: SessionDigest[] = [];
         for (const row of sessionRows) {
+          // Counted here and not in the query, which can't tell the empty ones.
+          if (sessions.length >= maxSessions) break;
           const turns: Turn[] = (messageStmt.all(row.id) as MessageRow[])
             .filter((m) => typeof m.content === "string" && m.content.trim() !== "")
             .map((m) => ({

@@ -1,10 +1,27 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { perform, type DesktopServices } from "../service.js";
 import { changes, checkpoint, restore } from "../undo.js";
+
+/** What others do at the same time, right after a file was copied, and how often a folder was read. */
+const meanwhile = vi.hoisted(() => ({ copied: (() => undefined) as (to: string) => void, reads: 0 }));
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return {
+    ...fs,
+    copyFile: async (from: string, to: string, mode?: number) => {
+      await fs.copyFile(from, to, mode);
+      meanwhile.copied(to);
+    },
+    readdir: (...args: Parameters<typeof fs.readdir>) => {
+      meanwhile.reads += 1;
+      return fs.readdir(...args);
+    },
+  };
+});
 
 let base: string;
 let root: string;
@@ -22,7 +39,10 @@ beforeEach(() => {
   mkdirSync(root);
   services = { clientHome: base, cacheDir: join(base, "cache"), request: () => Promise.reject(new Error("offline")) };
 });
-afterEach(() => rmSync(base, { recursive: true, force: true }));
+afterEach(() => {
+  meanwhile.copied = () => undefined;
+  rmSync(base, { recursive: true, force: true });
+});
 
 const take = async () => (await perform({ action: "checkpoint", root }, services)).checkpoint;
 const see = (checkpoint?: string) => perform({ action: "changes", root, checkpoint }, services);
@@ -268,12 +288,82 @@ it("isn't held up by a file that is written to all the time", async () => {
   expect(read("server.log").startsWith("0\n1\n")).toBe(true);
 });
 
+it("never replaces what someone saves while a file is made ready", async () => {
+  put("a.ts", "one\n");
+  put("gone.ts", "one\n");
+  const id = await take();
+  put("a.ts", "two\n");
+  rmSync(join(root, "gone.ts"));
+  expect((await see(id)).changed).toBe(2);
+  meanwhile.copied = (to) => {
+    if (to.includes(".ctxfile-")) for (const name of ["a.ts", "gone.ts"]) put(name, "newer\n");
+  };
+  expect(await back(id)).toEqual({ kept: ["a.ts", "gone.ts"] });
+  expect([read("a.ts"), read("gone.ts")]).toEqual(["newer\n", "newer\n"]);
+  expect(readdirSync(root).sort()).toEqual(["a.ts", "gone.ts"]);
+});
+
+it("leaves the folders that were there, and gives those it makes again their old permissions", async () => {
+  mkdirSync(join(root, "empty/deeper"), { recursive: true });
+  put("private/key.txt", "x\n");
+  chmodSync(join(root, "private"), 0o700);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  const id = await take();
+  put("empty/deeper/new.ts", "new\n");
+  put("made/deep/new.ts", "new\n");
+  chmodSync(join(root, "made"), 0o711);
+  rmSync(join(root, "private"), { recursive: true });
+  expect((await see(id)).changed).toBe(3);
+  expect(await back(id)).toEqual({ kept: [] });
+  expect(readdirSync(join(root, "empty/deeper"))).toEqual([]);
+  expect(existsSync(join(root, "made"))).toBe(false);
+  expect(statSync(join(root, "private")).mode & 0o777).toBe(0o700);
+  expect(await back(id, true)).toEqual({ kept: [] });
+  expect(existsSync(join(root, "private"))).toBe(false);
+  expect(statSync(join(root, "made")).mode & 0o777).toBe(0o711);
+});
+
+it("doesn't put a file in the place of something that is no file", async () => {
+  put("a.ts", "one\n");
+  const id = await take();
+  rmSync(join(root, "a.ts"));
+  await see(id);
+  execFileSync("mkfifo", [join(root, "a.ts")]);
+  expect(await back(id)).toEqual({ kept: ["a.ts"] });
+  expect(statSync(join(root, "a.ts")).isFIFO()).toBe(true);
+});
+
+it("doesn't look behind a link that took the place of a folder", async () => {
+  git("init", "-q");
+  put("old/a.ts", "one\n");
+  put("b.ts", "one\n");
+  git("add", "-A");
+  rmSync(join(root, "old"), { recursive: true });
+  // Reading this folder would fail, and with it everything else.
+  symlinkSync("old", join(root, "old"));
+  const id = await take();
+  expect(id).toBeDefined();
+  put("b.ts", "two\n");
+  expect((await see(id)).changes).toEqual([{ path: "b.ts", kind: "changed" }]);
+});
+
+it("reads a folder once and not again for each of its files", async () => {
+  for (let index = 0; index < 200; index += 1) put(`many/${index}.ts`, "x");
+  meanwhile.reads = 0;
+  await take();
+  expect(meanwhile.reads).toBeLessThan(20);
+});
+
 it("shows no secret that is in the name of a file", async () => {
   const name = "note-sk-" + "s".repeat(30) + ".txt";
   const id = await take();
   put(name, "x\n");
   const { changes } = await see(id);
   expect(changes?.[0]?.path).toContain("[REDACTED");
+  put(name, "changed again\n");
+  const { kept } = await back(id);
+  expect(kept?.[0]).toContain("[REDACTED");
+  put(name, "x\n");
   expect(await back(id)).toEqual({ kept: [] });
   expect(existsSync(join(root, name))).toBe(false);
 });
@@ -306,10 +396,10 @@ it("copies no more than its limit, before and after", async () => {
   put("huge.txt", "y".repeat(50));
   expect((await changes(id, root, store, { files: 10, bytes: 10 })).map(({ path }) => path)).toEqual(["a.txt", "huge.txt"]);
   expect(spawnSync("grep", ["-rq", "yyy", store]).status).toBe(1);
-  expect(await restore(id, root, store)).toEqual([]);
+  expect(await restore(id, root, store)).toEqual({ kept: [], lost: [] });
   expect([read("a.txt"), existsSync(join(root, "huge.txt"))]).toEqual(["12345", false]);
   // It wasn't copied, so it can't come back, and that is said.
-  expect(await restore(id, root, store, true)).toEqual(["huge.txt"]);
+  expect(await restore(id, root, store, true)).toEqual({ kept: [], lost: ["huge.txt"] });
 });
 
 it("clears away only what it made", async () => {

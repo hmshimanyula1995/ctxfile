@@ -27,8 +27,8 @@ const MAX_FILES = 30;
 const MAX_TITLE = 70;
 
 /** What the chat was about, short enough for one line. */
-export function chatTitle({ opening }: Handoff): string {
-  const line = singleLine(redactContent(opening).text);
+export function chatTitle(text: string): string {
+  const line = singleLine(redactContent(text).text);
   return line.length > MAX_TITLE ? `${line.slice(0, MAX_TITLE - 1).trimEnd()}…` : line;
 }
 

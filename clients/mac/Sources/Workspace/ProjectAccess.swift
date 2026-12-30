@@ -53,9 +53,16 @@ struct FileChanges: Codable, Equatable, Sendable {
     let files: [FileChange]
     var total: Int? = nil
     var undone: Bool? = nil
+    /// How many the last undo or redo had to leave as they were.
+    var left: Int? = nil
     var count: Int { total ?? files.count }
     var amount: String { count == 1 ? "1 file" : "\(count) files" }
-    var title: String { undone == true ? "Changes to \(amount) undone" : "Changed " + amount }
+    var isPartial: Bool { (left ?? 0) > 0 }
+    var title: String {
+        guard let undone else { return "Changed " + amount }
+        let part = isPartial ? "\(count - (left ?? 0)) of \(amount)" : amount
+        return undone ? "Changes to \(part) undone" : isPartial ? "Changes to \(part) redone" : "Changed " + amount
+    }
 }
 
 extension WorkspaceModel {
@@ -118,25 +125,32 @@ extension WorkspaceModel {
 
     /// Takes back what an agent changed for this message, or does it again.
     @discardableResult
-    func toggleChanges(_ id: UUID, using run: @escaping ClientRun = Bridge.run) -> Task<Void, Never>? {
+    func toggleChanges(_ id: UUID, again: Bool? = nil, using run: @escaping ClientRun = Bridge.run) -> Task<Void, Never>? {
         guard !locked, let changes = active.messages.first(where: { $0.id == id })?.changes else { return nil }
-        let again = changes.undone == true
+        let again = again ?? (changes.undone == true)
         busy = true
         return Task {
             defer { busy = false }
             do {
                 let request = Request(action: "restore", root: changes.root, checkpoint: changes.checkpoint, again: again ? true : nil)
-                let kept = try await run(request).kept ?? []
-                if kept.count < changes.count, let index = active.messages.firstIndex(where: { $0.id == id }) {
+                let reply = try await run(request)
+                let (kept, lost) = (reply.kept ?? [], reply.lost ?? [])
+                if kept.count + lost.count < changes.count, let index = active.messages.firstIndex(where: { $0.id == id }) {
                     active.messages[index].changes?.undone = !again
+                    active.messages[index].changes?.left = kept.count + lost.count
                     persist()
                 }
-                if !kept.isEmpty {
-                    let more = kept.count > 5 ? " and \(kept.count - 5) more" : ""
-                    notice = "These files were changed again since, so they stay as they are: " + kept.prefix(5).joined(separator: ", ") + more + "."
-                }
+                let said = [
+                    kept.isEmpty ? nil : "These files were changed again since, so they stay as they are: " + Self.few(kept),
+                    lost.isEmpty ? nil : "Of these files there is no copy, because they were too large: " + Self.few(lost),
+                ].compactMap { $0 }
+                if !said.isEmpty { notice = said.joined(separator: " ") }
             } catch { report(error, fallback: .undo) }
         }
+    }
+
+    private static func few(_ names: [String]) -> String {
+        names.prefix(5).joined(separator: ", ") + (names.count > 5 ? " and \(names.count - 5) more." : ".")
     }
 }
 
@@ -188,13 +202,19 @@ struct ChangedFiles: View {
             } label: {
                 Text(changes.title).font(.callout.weight(.medium))
             }
-            Button(changes.undone == true ? "Redo" : "Undo", systemImage: changes.undone == true ? "arrow.uturn.forward" : "arrow.uturn.backward") {
-                if changes.undone == true { model.toggleChanges(message) } else { confirming = true }
-            }.disabled(model.locked).help(changes.undone == true ? "Bring these changes back" : "Put these files back as they were")
+            // With some of the files left as they were, there is still something to do either way.
+            if changes.undone != true || changes.isPartial {
+                Button("Undo", systemImage: "arrow.uturn.backward") { confirming = true }
+                    .disabled(model.locked).help("Put these files back as they were")
+            }
+            if changes.undone == true || changes.isPartial {
+                Button("Redo", systemImage: "arrow.uturn.forward") { model.toggleChanges(message, again: true) }
+                    .disabled(model.locked).help("Bring these changes back")
+            }
         }
         // ctxfile knows what changed in that time, and not by whom.
         .confirmationDialog("Put \(changes.amount) back?", isPresented: $confirming) {
-            Button("Undo changes") { model.toggleChanges(message) }
+            Button("Undo changes") { model.toggleChanges(message, again: false) }
         } message: {
             Text("This takes back every change in the list, also ones that you or another program made while the agent worked. Files changed again since then stay as they are.")
         }

@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
-import type { ResolvedConfig } from "./config.js";
+import { loadConfig, type ResolvedConfig } from "./config.js";
 import { newestHandoff, type Handoff } from "./connectors/sessions/index.js";
 import { TOOL_NAMES } from "./handover.js";
 import { SESSION_SOURCES, sessionSources, type SessionSource } from "./permissions.js";
@@ -15,23 +15,31 @@ export function toTool(name: string): SessionSource {
   return tool;
 }
 
-/** The sessions of this project's private threads. Fails when that can't be told, so that none is given out by mistake. */
-function privateSessions(config: ResolvedConfig): (root: string) => ReadonlySet<string> {
-  const file = path.join(config.cacheDir, "ingest.db");
-  const known = new Map<string, ReadonlySet<string>>();
-  return (root) => {
-    let ids = known.get(root);
-    if (!ids && existsSync(file)) {
-      const store = new IngestStore(file);
-      try {
-        ids = new Set(store.privateSessionIds(root));
-      } finally {
-        store.close();
-      }
+function privateIn({ cacheDir, root }: ResolvedConfig): ReadonlySet<string> {
+  const file = path.join(cacheDir, "ingest.db");
+  if (!existsSync(file)) return new Set();
+  const store = new IngestStore(file);
+  try {
+    return new Set(store.privateSessionIds(root));
+  } finally {
+    store.close();
+  }
+}
+
+/** The sessions of private threads: this project's, which fail when they can't be told so that none is given out by
+    mistake, and those of the project an earlier chat was about, which can keep its data in a folder of its own. */
+export function privateSessions(config: ResolvedConfig, homedir?: string, own = () => privateIn(config)): (root: string) => ReadonlySet<string> | null {
+  const known = new Map<string, ReadonlySet<string> | null>();
+  const other = (root: string): ReadonlySet<string> | null => {
+    try {
+      return privateIn(loadConfig({ root, homedir }));
+    } catch {
+      return null;
     }
-    ids ??= new Set();
-    known.set(root, ids);
-    return ids;
+  };
+  return (root) => {
+    if (!known.has(root)) known.set(root, root === config.root ? own() : other(root));
+    return known.get(root) ?? null;
   };
 }
 
@@ -63,7 +71,7 @@ export async function takeChat(config: ResolvedConfig, { homedir, from, except, 
     if (!(await confirm(`Read your newest chat about ${config.root} in ${where}, with what it took over from other tools, and ${purpose}? Only this once; 'ctxfile sessions on' allows it for good.`))) return null;
     earlier = () => true;
   }
-  const handoff = await newestHandoff(config, tools, { maxTokens: tokens, hidden: privateSessions(config), earlier, homedir });
+  const handoff = await newestHandoff(config, tools, { maxTokens: tokens, hidden: privateSessions(config, homedir), earlier, homedir });
   if (!handoff) {
     throw new Error(`found no chat about ${config.root} in ${tools.map((tool) => TOOL_NAMES[tool]).join(", ")}. Run this in the folder where you had the chat, or name it with --root. Chats that belong to a private thread are not taken along`);
   }

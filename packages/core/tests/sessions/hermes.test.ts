@@ -229,6 +229,11 @@ describe("hermes session connector", () => {
     expect(result.sessions?.map((s) => s.sessionId)).toEqual(["s4", "s3"]);
   });
 
+  it("lets no empty session take the place of a real one", async () => {
+    seedDb([1, 2, 3, 4].map((n) => ({ id: `s${n}`, cwd: projectRoot, startedAt: n, messages: n === 1 ? [{ role: "user", content: "the real one", timestamp: 1 }] : [] })));
+    expect((await snapshot(2)).sessions?.map((session) => session.sessionId)).toEqual(["s1"]);
+  });
+
   it("returns no sessions instead of crashing on schema drift", async () => {
     const db = new Database(path.join(hermesHome, "state.db"));
     db.exec("CREATE TABLE sessions (id TEXT PRIMARY KEY)"); // missing every expected column

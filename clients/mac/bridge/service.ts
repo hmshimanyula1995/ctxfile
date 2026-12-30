@@ -63,6 +63,7 @@ interface Result extends SessionResult, UnifiedResult, CloudResult {
   changed?: number;
   /** Files that weren't put back, because someone changed them since. */
   kept?: string[];
+  lost?: string[];
   error?:
     | ClientFailure
     | "install"
@@ -484,7 +485,8 @@ export async function perform(raw: unknown, services: DesktopServices): Promise<
         // They are shown in the chat, and only shown: undo goes by its own list.
         return { changes: all.slice(0, 500).map(({ path, kind }) => ({ path: clean(path), kind })), changed: all.length };
       }
-      return { kept: await restore(input.checkpoint, root, store, input.again) };
+      const { kept, lost } = await restore(input.checkpoint, root, store, input.again);
+      return { kept: kept.map(clean), ...(lost.length > 0 ? { lost: lost.map(clean) } : {}) };
     } catch {
       console.error("Files couldn’t be set aside or put back");
       return { error: "undo" };

@@ -9,8 +9,8 @@ import { findProgram, safeEnvironment } from "./programs.js";
  * whatever fetches a part that is missing.
  */
 
-/** Runs git with these arguments in the project, and says what it wrote. */
-export type RunGit = (args: string[]) => Promise<string>;
+/** Runs git with these arguments in the project, gives it the input to read, and says what it wrote. */
+export type RunGit = (args: string[], input?: string) => Promise<string>;
 
 /** For every git command: nothing is fetched, asked for or written. */
 export const CLOSED_GIT_ENV = {
@@ -49,7 +49,7 @@ export async function closedGit(run: RunGit, { userFilters = false }: ClosedGitO
       switches.push(...settings.flatMap((setting) => ["-c", `${section}.${name}.${setting}`]));
     }
   }
-  return (args) => run([...switches, ...args]);
+  return (args, input) => run([...switches, ...args], input);
 }
 
 /** Git in this folder. It starts elsewhere, because Windows would also look
@@ -58,10 +58,12 @@ export function gitIn(root: string, { extra = {}, project = root }: { extra?: No
   // npm puts the project's own programs on the PATH, and one of them can be called "git".
   const { file } = findProgram(["git"], project);
   const env = { ...safeEnvironment(project), ...CLOSED_GIT_ENV, ...extra };
-  return (args) =>
+  return (args, input) =>
     new Promise((resolve, reject) => {
       if (file === null) return reject(new Error("git isn't installed on this computer"));
       const options = { cwd: path.dirname(process.execPath), env, maxBuffer: 64 * 1024 * 1024, windowsHide: true };
-      execFile(file, ["-C", root, ...args], options, (error, stdout) => (error ? reject(error) : resolve(stdout)));
+      const { stdin } = execFile(file, ["-C", root, ...args], options, (error, stdout) => (error ? reject(error) : resolve(stdout)));
+      // Git may end before it has read everything. Why is in its exit code.
+      stdin?.on("error", () => {}).end(input);
     });
 }

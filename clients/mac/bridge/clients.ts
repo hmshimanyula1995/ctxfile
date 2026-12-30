@@ -427,7 +427,8 @@ export async function subscription({
     if (result.stopped) return { error: result.silent ? "blocked" : "timeout" };
     const text = result.code === 0 && adapter.answer(result.stdout);
     const plan = limits ? { limits } : {};
-    if (!text) return { error: cause(agent, result), ...plan };
+    // What the client reports as data says more than its words, which can change or be in another language.
+    if (!text) return { error: limits?.reached ? "limit" : cause(agent, result), ...plan };
     return { text, ...(used ? { model: named(agent, used, known) } : {}), ...plan };
   } catch {
     return { error: "client" };

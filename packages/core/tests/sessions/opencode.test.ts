@@ -200,6 +200,15 @@ describe("opencode session connector", () => {
     expect(main?.startedAt).toBe(new Date(1_000).toISOString());
   });
 
+  it("lets no empty session take the place of a real one", async () => {
+    const seed = (n: number, parts: Seed["messages"][number]["parts"]): Seed => ({
+      id: `s${n}`, directory: projectRoot, timeCreated: n,
+      messages: parts.length > 0 ? [{ id: `m${n}`, role: "user", created: n, parts }] : [],
+    });
+    seedDb([seed(1, [{ id: "p1", type: "text", text: "the real one" }]), ...[2, 3, 4, 5].map((n) => seed(n, []))]);
+    expect((await snapshot(2)).sessions?.map((session) => session.sessionId)).toEqual(["s1"]);
+  });
+
   it("returns no sessions instead of crashing on schema drift", async () => {
     mkdirSync(dataDir, { recursive: true });
     const db = new Database(path.join(dataDir, "opencode.db"));

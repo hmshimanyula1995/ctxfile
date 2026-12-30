@@ -97,7 +97,8 @@ export default function MacGuide() {
         Each answer lists the files that changed while the agent worked. <strong>Undo</strong> puts them back
         exactly as they were, and <strong>Redo</strong> brings the changes back. It also works when you stopped
         the agent, and in folders without Git. A file that was changed again since stays as it is, and ctxfile
-        names it. If you edited a file yourself in that time, it is in the list too, so look through it first.
+        names it. The answer then says how many files went back, and you can still undo the rest or redo. If
+        you edited a file yourself in that time, it is in the list too, so look through it first.
       </p>
       <p>
         Undo works for a week. It covers files in the project that Git doesn’t ignore and that don’t hold

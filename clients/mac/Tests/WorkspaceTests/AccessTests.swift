@@ -10,13 +10,17 @@ private actor Engine {
     private(set) var asked: [Request] = []
     var calls: [String] { asked.map(\.action) }
     private let checkpoint: UUID?
+    private let changed: Int?
     private let kept: [String]
+    private let lost: [String]?
     private let broken: String?
     private let answer: @Sendable (Request) async throws -> Reply
 
-    init(checkpoint: UUID? = id, kept: [String] = [], broken: String? = nil, answer: @escaping @Sendable (Request) async throws -> Reply = { _ in Reply(text: "Done") }) {
+    init(checkpoint: UUID? = id, changed: Int? = nil, kept: [String] = [], lost: [String]? = nil, broken: String? = nil, answer: @escaping @Sendable (Request) async throws -> Reply = { _ in Reply(text: "Done") }) {
         self.checkpoint = checkpoint
+        self.changed = changed
         self.kept = kept
+        self.lost = lost
         self.broken = broken
         self.answer = answer
     }
@@ -26,8 +30,8 @@ private actor Engine {
         if request.action == broken { throw WorkspaceFailure.undo }
         switch request.action {
         case "checkpoint": return Reply(checkpoint: checkpoint)
-        case "changes": return Reply(changes: [FileChange(path: "cart.ts", kind: .changed)])
-        case "restore": return Reply(kept: kept)
+        case "changes": return Reply(changes: [FileChange(path: "cart.ts", kind: .changed)], changed: changed)
+        case "restore": return Reply(kept: kept, lost: lost)
         case "subscription": return try await answer(request)
         default: return Reply()
         }
@@ -117,6 +121,34 @@ private actor Engine {
     // Nothing was put back, so the button still says "Undo".
     #expect(model.active.messages.last?.changes?.undone == nil)
     #expect(model.notice?.contains("cart.ts") == true)
+}
+
+@Test @MainActor func whatWasOnlyPartlyPutBackSaysSo() async throws {
+    let model = try workspace(.edit)
+    let engine = Engine(changed: 5, kept: ["cart.ts"], lost: ["huge.bin"])
+    await model.beginTurn(question: "Fix the cart") { try await engine.run($0) }?.value
+    let answer = try #require(model.active.messages.last)
+    await model.toggleChanges(answer.id) { try await engine.run($0) }?.value
+    var changes = try #require(model.active.messages.last?.changes)
+    #expect(changes.title == "Changes to 3 of 5 files undone" && changes.isPartial)
+    let notice = try #require(model.notice)
+    #expect(notice.contains("changed again since, so they stay as they are: cart.ts.") && notice.contains("too large: huge.bin."))
+    // The rest can still go back, and what went back can return.
+    await model.toggleChanges(answer.id, again: false) { try await engine.run($0) }?.value
+    await model.toggleChanges(answer.id, again: true) { try await engine.run($0) }?.value
+    #expect(await engine.asked.suffix(3).map(\.again) == [nil, nil, true])
+    changes = try #require(model.active.messages.last?.changes)
+    #expect(changes.title == "Changes to 3 of 5 files redone")
+}
+
+@Test @MainActor func onlyAnAgentWithoutTheProjectIsToldThatItSeesNothing() async throws {
+    for (access, blind) in [(ProjectAccess.talk, true), (.read, false), (.edit, false)] {
+        let model = try workspace(access)
+        let engine = Engine()
+        await model.beginTurn(question: "Fix the cart") { try await engine.run($0) }?.value
+        let text = try #require(await engine.asked.first { $0.action == "subscription" }?.text)
+        #expect(text.contains("Never claim to see unseen data") == blind)
+    }
 }
 
 @Test @MainActor func aStopLeavesTheWayBack() async throws {

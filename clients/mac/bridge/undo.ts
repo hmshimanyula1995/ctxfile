@@ -1,8 +1,8 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { constants, createReadStream, existsSync, type Dirent } from "node:fs";
-import { chmod, copyFile, lstat, mkdir, readdir, readFile, readlink, rename, rm, rmdir, symlink, writeFile } from "node:fs/promises";
-import { basename, dirname, join, sep } from "node:path";
+import { chmod, copyFile, link, lstat, mkdir, readdir, readFile, readlink, rename, rm, rmdir, symlink, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { CLOSED_GIT_ENV, closedGit, type RunGit } from "ctxfile";
 import { z } from "zod";
 import { generated, isSecret } from "./protection.js";
@@ -23,8 +23,11 @@ const file = z.object({ mode: z.number(), size: z.number(), changed: z.number(),
 type File = z.infer<typeof file>;
 const change = z.object({ path: z.string(), before: file.optional(), after: file.optional() });
 type Change = z.infer<typeof change>;
-const taken = z.object({ root: z.string(), files: z.record(z.string(), file), ignored: z.array(z.string()) });
-const kept = z.object({ root: z.string(), changes: z.array(change) });
+/** Folders that hold these files, with who may open them. */
+const folderModes = z.record(z.string(), z.number());
+const taken = z.object({ root: z.string(), at: z.number(), files: z.record(z.string(), file), folders: folderModes, ignored: z.array(z.string()) });
+/** `made` came about while the agent worked, and `gone` went away. Any other folder stays, also when it is empty. */
+const kept = z.object({ root: z.string(), changes: z.array(change), folders: folderModes, made: z.array(z.string()), gone: z.array(z.string()) });
 
 export type FileChange = { path: string; kind: "added" | "changed" | "removed" };
 
@@ -79,9 +82,9 @@ class Folders {
   async spelling(path: string): Promise<string> {
     let folder = "";
     for (const name of path.split("/")) {
-      const entries = await this.list(folder);
       // Behind a link is somewhere else, and not even the names there are looked at.
       if (folder !== "" && !(await this.entry(folder))?.isDirectory()) return path;
+      const entries = await this.list(folder);
       let real = name;
       if (!entries.has(written(name))) {
         const other = [...entries.values()].find((entry) => written(entry.name).toLowerCase() === written(name).toLowerCase());
@@ -178,11 +181,15 @@ const TRIES = 3;
  */
 async function setAside(root: string, path: string, seen: File, to: string): Promise<boolean> {
   const copied = await unlessGone(duplicate(join(root, path), to).then(() => true));
-  const now = await new Folders(root).file(path);
-  if (copied && now && now.link === undefined && now.inode === seen.inode && now.changed === seen.changed && now.size === seen.size) return true;
+  const now = await unlessGone(lstat(join(root, path)));
+  if (copied && now?.isFile() && now.ino === seen.inode && now.ctimeMs === seen.changed && now.size === seen.size) return true;
   await rm(to, { force: true });
   return false;
 }
+
+/** The folders on the way to a file, the outermost first. */
+const above = (path: string) => path.split("/").slice(0, -1).map((_, index, names) => names.slice(0, index + 1).join("/"));
+
 const place = (store: string, id: string) => join(store, id.toLowerCase());
 const CONTENTS = new Set(["before", "after", "taken.json", "changes.json"]);
 
@@ -221,6 +228,8 @@ export async function checkpoint(root: string, store: string, limits: Limits = L
   const id = randomUUID();
   const folder = place(store, id);
   await mkdir(join(folder, "before"), { recursive: true, mode: 0o700 });
+  // The disk's own time, which is not exactly the clock's.
+  const at = (await lstat(folder)).birthtimeMs;
   try {
     await each(Object.entries(files).entries(), async ([index, [path, item]]) => {
       if (item.link !== undefined) return;
@@ -237,7 +246,12 @@ export async function checkpoint(root: string, store: string, limits: Limits = L
       // Something writes to it all the time, like to a log. It was there, so it must not count as new later.
       if (found) ignored.push(path);
     });
-    await writeFile(join(folder, "taken.json"), JSON.stringify({ root, files, ignored }), { mode: 0o600 });
+    const modes: Record<string, number> = {};
+    await each(new Set(Object.keys(files).flatMap(above)), async (name) => {
+      const info = await unlessGone(lstat(join(root, name)));
+      if (info?.isDirectory()) modes[name] = info.mode & 0o777;
+    });
+    await writeFile(join(folder, "taken.json"), JSON.stringify({ root, at, files, folders: modes, ignored }), { mode: 0o600 });
     return id;
   } catch (error) {
     await rm(folder, { recursive: true, force: true });
@@ -250,7 +264,7 @@ const same = (a: File | undefined, b: File | undefined) => (!a || !b ? a === b :
 /** What changed since, by content and permissions. Keeps only the copies that this needs. */
 export async function changes(id: string, root: string, store: string, limits: Limits = LIMITS): Promise<FileChange[]> {
   const folder = place(store, id);
-  const { root: whose, files, ignored } = taken.parse(JSON.parse(await readFile(join(folder, "taken.json"), "utf8")));
+  const { root: whose, at, files, folders: modes, ignored } = taken.parse(JSON.parse(await readFile(join(folder, "taken.json"), "utf8")));
   if (whose !== root) throw new Error("Another project");
   const found: Change[] = [];
   await mkdir(join(folder, "after"), { recursive: true, mode: 0o700 });
@@ -298,7 +312,16 @@ export async function changes(id: string, root: string, store: string, limits: L
       if (!needed.has(side + "/" + name)) await rm(join(folder, side, name), { force: true });
     });
   }
-  await writeFile(join(folder, "changes.json"), JSON.stringify({ root, changes: found }), { mode: 0o600 });
+  const [made, gone]: [string[], string[]] = [[], []];
+  await each(new Set(found.flatMap(({ path }) => above(path))), async (name) => {
+    const info = await unlessGone(lstat(join(root, name)));
+    if (!info?.isDirectory()) return void (name in modes && gone.push(name));
+    if (name in modes) return;
+    modes[name] = info.mode & 0o777;
+    // An empty folder isn't in any list of files, but it is older than the agent's work.
+    if (info.birthtimeMs >= at) made.push(name);
+  });
+  await writeFile(join(folder, "changes.json"), JSON.stringify({ root, changes: found, folders: modes, made, gone }), { mode: 0o600 });
   await rm(join(folder, "taken.json"), { force: true });
   return found.map(({ path, before, after }) => ({ path, kind: !before ? "added" : !after ? "removed" : "changed" }));
 }
@@ -315,43 +338,37 @@ async function open(root: string, path: string): Promise<boolean> {
   return true;
 }
 
-async function write(target: string, wanted: File, folder: string) {
-  await mkdir(dirname(target), { recursive: true });
-  // Written next to it first, so the file is never there by half.
-  const draft = join(dirname(target), ".ctxfile-" + randomUUID() + "-" + basename(target).slice(0, 40));
+/** For what must never replace something else. False when there is something. */
+async function unlessTaken(work: Promise<void>): Promise<boolean> {
   try {
-    if (wanted.link !== undefined) await symlink(wanted.link, draft);
-    else {
-      await duplicate(join(folder, wanted.copy!), draft);
-      await chmod(draft, wanted.mode);
-    }
-    await rename(draft, target);
-  } finally {
-    await rm(draft, { force: true });
+    await work;
+    return true;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "EEXIST") return false;
+    throw error;
   }
 }
 
-/** Removes folders that the last file left empty. */
-async function sweep(root: string, folder: string) {
-  while (folder !== root && folder.startsWith(root + sep)) {
-    try {
-      await rmdir(folder);
-    } catch {
-      return;
-    }
-    folder = dirname(folder);
+/** Gives a file its name where nothing is. Some disks have no second names for files, and there it is moved. */
+async function named(draft: string, target: string): Promise<boolean> {
+  try {
+    return await unlessTaken(link(draft, target));
+  } catch {
+    if (existsSync(target)) return false;
+    await rename(draft, target);
+    return true;
   }
 }
 
 /**
- * Puts the files back as they were before the agent, or with `again` as it had left them. A file that
- * someone changed since stays as it is now, and is named in the result.
+ * Puts the files back as they were before the agent, or with `again` as it had left them. Those that stay as
+ * they are now: `kept` were changed by someone since, and of `lost` there is no copy.
  */
-export async function restore(id: string, root: string, store: string, again = false): Promise<string[]> {
+export async function restore(id: string, root: string, store: string, again = false): Promise<{ kept: string[]; lost: string[] }> {
   const folder = place(store, id);
-  const { root: whose, changes: all } = kept.parse(JSON.parse(await readFile(join(folder, "changes.json"), "utf8")));
+  const { root: whose, changes: all, folders: modes, made, gone } = kept.parse(JSON.parse(await readFile(join(folder, "changes.json"), "utf8")));
   if (whose !== root) throw new Error("Another project");
-  const left: string[] = [];
+  const [changed, lost]: [string[], string[]] = [[], []];
   const current = async (path: string): Promise<File | undefined> => {
     const now = await new Folders(root).file(path);
     if (now && now.link === undefined) now.hash = await unlessGone(hashOf(join(root, path)));
@@ -363,26 +380,55 @@ export async function restore(id: string, root: string, store: string, again = f
     const [from, to] = again ? [before, after] : [after, before];
     const now = await current(path);
     if (same(now, to)) continue;
-    const lost = to && to.link === undefined && to.copy === undefined;
-    if (!same(now, from) || lost) left.push(path);
+    if (!same(now, from)) changed.push(path);
+    else if (to && to.link === undefined && to.copy === undefined) lost.push(path);
     else work.push({ path, from, to });
   }
   // Files go first and the deepest of them before all: a file can be in the way of a folder with its name, or the other way round.
+  const passing = new Set(again ? gone : made);
   for (const { path, from } of work.filter((item) => !item.to).sort((a, b) => b.path.length - a.path.length)) {
     if (!(await open(root, path)) || !same(await current(path), from)) {
-      left.push(path);
+      changed.push(path);
       continue;
     }
     await rm(join(root, path), { force: true });
-    await sweep(root, dirname(join(root, path)));
+    for (const name of above(path).reverse()) {
+      // Only what came with the change goes with it, and only when it is empty.
+      if (!passing.has(name) || !(await rmdir(join(root, name)).then(() => true, () => false))) break;
+    }
   }
-  for (const { path, from, to } of work) {
-    if (!to) continue;
+  const opened: string[] = [];
+  /** False when something else is there by now. */
+  const write = async (path: string, from: File | undefined, to: File): Promise<boolean> => {
+    if (!(await open(root, path))) return false;
     const there = await new Folders(root).entry(path);
     // On a Mac another spelling of the name is the same place, and that file isn't the one that was compared.
-    const occupied = there ? there.isDirectory() : existsSync(join(root, path));
-    if (occupied || !(await open(root, path)) || !same(await current(path), from)) left.push(path);
-    else await write(join(root, path), to, folder);
+    if (there ? !(there.isFile() || there.isSymbolicLink()) : existsSync(join(root, path))) return false;
+    for (const name of above(path)) if (await unlessTaken(mkdir(join(root, name), { mode: 0o700 }))) opened.push(name);
+    const target = join(root, path);
+    // Written next to it first, so the file is never there by half.
+    const draft = join(dirname(target), ".ctxfile-" + randomUUID() + "-" + basename(target).slice(0, 40));
+    try {
+      if (to.link !== undefined) await symlink(to.link, draft);
+      else {
+        await duplicate(join(folder, to.copy!), draft);
+        await chmod(draft, to.mode);
+      }
+      // Making it ready can take a while, and someone may have saved the file by now.
+      if (!same(await current(path), from)) return false;
+      if (from) await rename(draft, target);
+      else return await (to.link === undefined ? named(draft, target) : unlessTaken(symlink(to.link, target)));
+      return true;
+    } finally {
+      await rm(draft, { force: true });
+    }
+  };
+  try {
+    for (const { path, from, to } of work) if (to && !(await write(path, from, to))) changed.push(path);
+  } finally {
+    // Not before everything is in there, since a folder can be closed to its owner as well.
+    for (const name of opened.reverse()) await unlessGone(chmod(join(root, name), modes[name] ?? 0o755));
   }
-  return left.sort((a, b) => a.localeCompare(b));
+  const inOrder = (paths: string[]) => paths.sort((a, b) => a.localeCompare(b));
+  return { kept: inOrder(changed), lost: inOrder(lost) };
 }

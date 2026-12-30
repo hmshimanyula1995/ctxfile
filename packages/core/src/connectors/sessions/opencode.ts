@@ -106,10 +106,9 @@ export function createOpenCodeConnector(options: OpenCodeConnectorOptions = {}):
              WHERE s.parent_id IS NULL
                AND (s.directory = ? OR substr(REPLACE(s.directory, '\\', '/'), 1, length(?)) = ?
                     OR s.project_id IN (SELECT p.id FROM project p WHERE p.worktree = ?))
-             ORDER BY COALESCE(s.time_updated, s.time_created) DESC
-             LIMIT ?`
+             ORDER BY COALESCE(s.time_updated, s.time_created) DESC`
           )
-          .all(root, below, below, root, maxSessions) as SessionRow[];
+          .all(root, below, below, root) as SessionRow[];
 
         const messageStmt = db.prepare(
           "SELECT id, data, time_created FROM message WHERE session_id = ? ORDER BY time_created ASC, id ASC"
@@ -120,6 +119,8 @@ export function createOpenCodeConnector(options: OpenCodeConnectorOptions = {}):
 
         const sessions: SessionDigest[] = [];
         for (const row of sessionRows) {
+          // Counted here and not in the query, which can't tell the empty ones.
+          if (sessions.length >= maxSessions) break;
           // Text parts grouped per message; tool/reasoning/synthetic parts skipped.
           const textByMessage = new Map<string, string[]>();
           for (const part of partStmt.all(row.id) as PartRow[]) {

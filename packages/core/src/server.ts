@@ -36,6 +36,7 @@ import { HANDOVER_TOKENS, renderHandover, TOOL_NAMES } from "./handover.js";
 import { SESSION_SOURCES, sessionSources, type SessionSource } from "./permissions.js";
 import { UserError } from "./user-error.js";
 import { localTools, playbookPrompts, type LocalToolsDeps } from "./local-tools.js";
+import { redactContent } from "./redact.js";
 import { createRuntime, type Runtime, type RuntimeOptions } from "./runtime.js";
 import { presentTask, trustedApproverKeys } from "./approval-keys.js";
 import { captureStop, tasksOff } from "./switches.js";
@@ -53,7 +54,8 @@ import {
   type TaskBackend,
   type TaskToolContext,
 } from "./task-tools.js";
-import { renderInboxLine, type TaskRecord } from "./tasks.js";
+import { privateSessions } from "./take-chat.js";
+import { renderInboxLine, singleLine, type TaskRecord } from "./tasks.js";
 import { VERSION } from "./version.js";
 
 export interface ServerOptions extends RuntimeOptions {
@@ -391,7 +393,7 @@ export function createServerForRuntime(
     let handoff: Handoff | null;
     try {
       // When it can't be told what is private, this fails, and nothing is given.
-      const hidden = (root: string): Set<string> => new Set(ingest.privateSessionIds(root));
+      const hidden = privateSessions(config, options.local?.homedir, () => new Set(ingest.privateSessionIds(config.root)));
       handoff = await newestHandoff(config, [from], { maxTokens: HANDOVER_TOKENS, hidden, earlier: mayRead, homedir: options.local?.homedir });
     } catch (error) {
       if (error instanceof UserError) return fail(error.message);
@@ -403,7 +405,7 @@ export function createServerForRuntime(
       content: [{ type: "text" as const, text: await renderHandover(config, handoff) }],
       structuredContent: {
         status: "resumed" as const,
-        sessions: [{ session_id: handoff.sessionId, harness: handoff.source, reported_by: "ctxfile", door: "chat", at: handoff.lastActiveAt ?? "", handoff: false }],
+        sessions: [{ session_id: singleLine(redactContent(handoff.sessionId).text).slice(0, 200), harness: handoff.source, reported_by: "ctxfile", door: "chat", at: handoff.lastActiveAt ?? "", handoff: false }],
       },
     };
   };
