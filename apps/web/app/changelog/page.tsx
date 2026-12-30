@@ -87,6 +87,40 @@ export default function Changelog() {
                   already had about the project.
                 </li>
               </ul>
+              <h2>Closer guard over your projects and data</h2>
+              <ul>
+                <li>
+                  A project you open can no longer have its own program started in place of ctxfile, Git, a client or
+                  your browser. If your clients start ctxfile with <code>npx</code>, run{" "}
+                  <code>ctxfile connect</code> for them again. For Claude Code, run{" "}
+                  <code>claude mcp remove ctxfile</code> first.
+                </li>
+                <li>
+                  Snapshots leave out everything Git ignores, also by a <code>.gitignore</code> in a subfolder, and more
+                  secrets are recognized: in JSON, under names like <code>DB_PASSWORD</code>, in addresses, and keys of
+                  Stripe, Google, GitLab and npm.
+                </li>
+                <li>
+                  Approving imported memories and sharing a private thread again now ask you in the terminal, so an
+                  agent can&apos;t do it. The dashboard works as before.
+                </li>
+                <li>
+                  When a save into a private thread doesn&apos;t say which chat it is from, ctxfile keeps the chats back
+                  that it can be, and tells you.
+                </li>
+                <li>
+                  <code>~/.ctxfile</code> is open to your user only, and the dashboard&apos;s token no longer shows up in
+                  the list of running programs.
+                </li>
+                <li>
+                  ctxfile keeps the newest 20 snapshots of a project instead of all, and deletes them when you remove a
+                  session, make a thread private or turn off a tool&apos;s chats.
+                </li>
+                <li>
+                  <code>ctxfile init</code> and <code>ctxfile hooks install</code> leave a file alone when they
+                  can&apos;t tell which part is theirs, or when a hook isn&apos;t a shell script.
+                </li>
+              </ul>
             </div>
           </article>
 

@@ -77,8 +77,9 @@ export default function Privacy() {
       <h2>Redaction</h2>
       <p>
         Everything ingested (files, Notion pages, session transcripts) passes redaction before it enters a
-        snapshot. Secret-looking content (AWS keys, GitHub/Notion/Slack tokens, private keys, JWTs, quoted{" "}
-        <code>password=</code>/<code>api_key=</code> assignments) is replaced, and each redaction is counted in
+        snapshot. Secret-looking content (keys and tokens of AWS, GitHub, GitLab, Google, Notion, npm, Slack and
+        Stripe, private keys, JWTs, passwords in addresses, and quoted values of names that end like{" "}
+        <code>password</code>, <code>token</code> or <code>api_key</code>, also in JSON) is replaced, and each redaction is counted in
         the snapshot metadata so you can see it happened.
       </p>
       <p>
@@ -88,6 +89,11 @@ export default function Privacy() {
 
       <h2>What gets written</h2>
       <p>Snapshot connectors read project sources. ctxfile keeps its cache, sessions, tasks and other saved records in local storage. Explicit commands such as export, init, hooks install and connect can write files or client settings. Review generated files before sharing them.</p>
+      <p>
+        <code>~/.ctxfile</code> and the databases in it are open to your user only. Of each project, the newest 20
+        snapshots are kept. They are deleted when you remove a session, make a thread private or turn off a tool&apos;s
+        chats.
+      </p>
       <p>The Mac workspace can propose a coding handoff or a draft pull request. Review the repository, branch and requested action. Authorizing a coding client can let it edit files. Creating a draft sends data to GitHub.</p>
       <p>
         <Link href="/docs/tasks">Cross-agent tasks</Link> do not change this. ctxfile stores tasks in its own

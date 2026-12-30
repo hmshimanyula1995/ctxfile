@@ -155,7 +155,8 @@ export default function AutomaticDocs() {
           <code>sync</code>, <code>tasks</code>, <code>tasks off</code>, <code>tasks freeze</code>) and run them
           only when you explicitly ask, stating the command; they never touch vault setup or your passphrase.
           They never run <code>tasks approve</code>, <code>approve-effect</code>, <code>post</code>,{" "}
-          <code>on</code>, or <code>freeze --off</code>: those widen what agents may do, so they are yours.
+          <code>on</code>, <code>freeze --off</code>, <code>memory approve</code>, or{" "}
+          <code>threads private --off</code>: those widen what agents may do or see, so they are yours.
         </li>
         <li>
           <strong>Tasks (B8):</strong> after <code>get_context</code>, if the result says tasks are waiting, call{" "}
@@ -184,8 +185,10 @@ export default function AutomaticDocs() {
           nothing new from it goes to your vault. If the vault already had the thread, it learns that the
           thread is private; what was synced before stays on your other computers. A session that moves into
           a private thread is removed from the vault and from your other computers. An agent on this computer
-          still finds the thread when you give its exact name. <code>--off</code> shares it again, with
-          everything saved in the meantime.
+          still finds the thread when you give its exact name. The chat a private save came from stays out of
+          snapshots too. If the agent didn&apos;t say which chat that was, ctxfile keeps back every chat of that tool
+          that was going on, and tells you. <code>--off</code> shares it all again, with everything saved in the
+          meantime. That asks you in the terminal, so an agent can&apos;t do it.
         </li>
         <li>
           <strong>Debounce:</strong> an unchanged checkpoint on the same thread inside the window (default 5
