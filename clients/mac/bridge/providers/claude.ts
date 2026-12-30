@@ -53,6 +53,16 @@ function read(line: string) {
   }
 }
 
+/** Files no agent may open, in any mode. */
+const closed = [
+  "--disallowedTools",
+  ...["Read", "Edit"].flatMap((tool) => [
+    ...secretFiles.map((name) => tool + "(**/" + name + ")"),
+    ...secretFolders.map((folder) => tool + "(~/" + folder + "/**)"),
+    ...Object.values(signIns).map((file) => tool + "(~/" + file + ")"),
+  ]),
+];
+
 export const claude: ProviderAdapter = {
   executable: "claude",
   login: ["auth", "login", "--claudeai"],
@@ -112,14 +122,27 @@ export const claude: ProviderAdapter = {
       "--disable-slash-commands",
       "--tools",
       edit ? "Read,Grep,Glob,Edit,Write" : "Read,Grep,Glob",
-      "--disallowedTools",
-      ...["Read", "Edit"].flatMap((tool) => [
-        ...secretFiles.map((name) => tool + "(**/" + name + ")"),
-        ...secretFolders.map((folder) => tool + "(~/" + folder + "/**)"),
-        ...Object.values(signIns).map((file) => tool + "(~/" + file + ")"),
-      ]),
+      ...closed,
       "--permission-mode",
       edit ? "acceptEdits" : "dontAsk",
+      ...modelArgs(model),
+      "--output-format",
+      "stream-json",
+      "--verbose",
+    ],
+  }),
+  // The user's settings only: hooks, servers and permissions in the project would run without a question.
+  // What they allowed in Claude Code is allowed here, and all else is refused, since nobody can be asked.
+  full: ({ prompt, model }) => ({
+    input: prompt,
+    args: [
+      "-p",
+      "--no-session-persistence",
+      "--setting-sources",
+      "user",
+      ...closed,
+      "--permission-mode",
+      "acceptEdits",
       ...modelArgs(model),
       "--output-format",
       "stream-json",

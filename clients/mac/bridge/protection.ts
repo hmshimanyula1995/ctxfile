@@ -42,7 +42,7 @@ const [secret, asListed, secretLink] = [matching(secretFiles, "i"), matching(sec
 export const isSecret = (name: string) => isDeniedPath(name) || secret.test(name);
 
 /** Filled by tools only, and often with tens of thousands of folders. */
-const generated = new Set(["node_modules", ".git", ".build", "DerivedData", "Pods", "target"]);
+export const generated = new Set(["node_modules", ".git", ".build", "DerivedData", "Pods", "target"]);
 const slashed = (path: string) => (path.endsWith(sep) ? path : path + sep);
 /** Whether this is the folder itself or something in it. */
 const within = (path: string, folder: string) => slashed(path).startsWith(slashed(folder));

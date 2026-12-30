@@ -139,6 +139,7 @@ struct Studio: View {
                                 }.disabled(model.locked)
                             }
                             if let replies = message.contributions { Reports(replies: replies) }
+                            if let changes = message.changes { ChangedFiles(model: model, message: message.id, changes: changes) }
                         }.padding(17).background(
                             message.author == nil ? Color.accent.opacity(0.07) : Color.card,
                             in: RoundedRectangle(cornerRadius: 16))
@@ -229,6 +230,7 @@ struct Studio: View {
             Divider()
             HStack(spacing: 12) {
                 projectControl.disabled(model.locked)
+                if model.root != nil && model.mode != .api { AccessControl(model: model).disabled(model.locked) }
                 if model.mode != .api {
                     Menu("Tag", systemImage: "at") {
                         ForEach(Agent.web.filter { $0 != model.lead }) { agent in

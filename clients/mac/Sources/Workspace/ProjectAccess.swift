@@ -1,0 +1,181 @@
+import SwiftUI
+
+/// How far agents may go in a project when you ask something in the workspace. Each project has its own.
+enum ProjectAccess: String, Codable, CaseIterable, Identifiable, Sendable {
+    case talk, read, edit, full
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .talk: "Only this thread"
+        case .read: "Read files"
+        case .edit: "Change files"
+        case .full: "Full agent"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .talk: "text.bubble"
+        case .read: "eye"
+        case .edit: "pencil"
+        case .full: "bolt"
+        }
+    }
+    var changesFiles: Bool { self == .edit || self == .full }
+    /// What the person agrees to with "Send".
+    func explanation(for lead: String, in folder: String) -> String? {
+        switch self {
+        case .talk: nil
+        case .read: "\(lead) can read files in \(folder)."
+        case .edit: "\(lead) can read and change files in \(folder). You can undo it afterwards."
+        case .full: "\(lead) can change files in \(folder) and use the tools and rules you set up in its client. You can undo changes to files, but not what a command did elsewhere."
+        }
+    }
+}
+
+/// What a request may do with a project. Without one, an agent sees nothing but the text.
+struct ProjectWork: Codable, Equatable, Sendable {
+    let root: String
+    let access: ProjectAccess
+}
+
+struct FileChange: Codable, Equatable, Identifiable, Sendable {
+    enum Kind: String, Codable, Sendable { case added, changed, removed }
+    let path: String
+    let kind: Kind
+    var id: String { path }
+}
+
+/// What an agent changed in a project, and how to take it back.
+struct FileChanges: Codable, Equatable, Sendable {
+    let root: String
+    let checkpoint: UUID
+    let files: [FileChange]
+    var undone: Bool? = nil
+    var title: String {
+        let count = files.count == 1 ? "1 file" : "\(files.count) files"
+        return undone == true ? "Changes to \(count) undone" : "Changed " + count
+    }
+}
+
+extension WorkspaceModel {
+    /// For the project of this thread.
+    var access: ProjectAccess {
+        get { root.flatMap { projectAccess[$0] } ?? .talk }
+        set {
+            guard let root, !locked else { return }
+            projectAccess[root] = newValue == .talk ? nil : newValue
+            preferences.set(projectAccess.mapValues(\.rawValue), forKey: "projectAccess")
+        }
+    }
+    var projectWork: ProjectWork? {
+        guard let root, access != .talk else { return nil }
+        return ProjectWork(root: root, access: access)
+    }
+
+    func loadAccess() {
+        let saved = preferences.dictionary(forKey: "projectAccess") as? [String: String] ?? [:]
+        projectAccess = saved.compactMapValues(ProjectAccess.init)
+    }
+
+    /// Sets the project's files aside before an agent changes any. When that isn't possible the person hears it
+    /// first, and only the next try goes on without.
+    func protect(_ work: ProjectWork?, using run: ClientRun) async throws -> UUID? {
+        guard let work, work.access.changesFiles else { return nil }
+        let checkpoint = try? await run(Request(action: "checkpoint", root: work.root)).checkpoint
+        try Task.checkCancellation()
+        if checkpoint == nil, unprotected.insert(work.root).inserted { throw WorkspaceFailure.noUndo }
+        return checkpoint
+    }
+
+    /// Also after a stop: what was changed until then can be taken back as well.
+    func changes(since checkpoint: UUID?, in work: ProjectWork?, using run: @escaping ClientRun) async -> FileChanges? {
+        guard let checkpoint, let work else { return nil }
+        let request = Request(action: "changes", root: work.root, checkpoint: checkpoint)
+        let files = await Task { try? await run(request).changes }.value ?? []
+        return files.isEmpty ? nil : FileChanges(root: work.root, checkpoint: checkpoint, files: files)
+    }
+
+    /// Takes back what an agent changed for this message, or does it again.
+    @discardableResult
+    func toggleChanges(_ id: UUID, using run: @escaping ClientRun = Bridge.run) -> Task<Void, Never>? {
+        guard !locked, let changes = active.messages.first(where: { $0.id == id })?.changes else { return nil }
+        let again = changes.undone == true
+        busy = true
+        return Task {
+            defer { busy = false }
+            do {
+                let request = Request(action: "restore", root: changes.root, checkpoint: changes.checkpoint, again: again ? true : nil)
+                let kept = try await run(request).kept ?? []
+                if kept.count < changes.files.count, let index = active.messages.firstIndex(where: { $0.id == id }) {
+                    active.messages[index].changes?.undone = !again
+                    persist()
+                }
+                if !kept.isEmpty {
+                    let more = kept.count > 5 ? " and \(kept.count - 5) more" : ""
+                    notice = "These files were changed again since, so they stay as they are: " + kept.prefix(5).joined(separator: ", ") + more + "."
+                }
+            } catch { report(error, fallback: .undo) }
+        }
+    }
+}
+
+/// Chooses how far agents may go in the project.
+struct AccessControl: View {
+    @Bindable var model: WorkspaceModel
+    @State private var confirming = false
+
+    var body: some View {
+        Menu {
+            Picker("Agents may", selection: Binding(get: { model.access }, set: choose)) {
+                ForEach(ProjectAccess.allCases) { item in Label(item.title, systemImage: item.symbol).tag(item) }
+            }.pickerStyle(.inline)
+        } label: {
+            Label(model.access.title, systemImage: model.access.symbol)
+        }
+        .fixedSize().help("How far agents may go in this project").accessibilityLabel("Agents may: " + model.access.title)
+        .confirmationDialog("Let agents work here with your own tools?", isPresented: $confirming) {
+            Button("Allow in this project") { model.access = .full }
+        } message: {
+            Text("Claude Code and Codex then use the skills, servers and rules you set up in them. What you allowed there is allowed here, and everything else is refused. What the project brings along doesn’t run. Other agents can change files.")
+        }
+    }
+
+    private func choose(_ access: ProjectAccess) {
+        if access == .full { confirming = model.access != .full } else { model.access = access }
+    }
+}
+
+/// The files an agent changed, with the way back.
+struct ChangedFiles: View {
+    let model: WorkspaceModel
+    let message: UUID
+    let changes: FileChanges
+    @State private var expanded = false
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            DisclosureGroup(isExpanded: $expanded) {
+                VStack(alignment: .leading, spacing: 5) {
+                    ForEach(changes.files.prefix(50)) { file in
+                        Label(file.path, systemImage: symbol(file.kind)).lineLimit(1).truncationMode(.middle)
+                            .accessibilityLabel(file.path + ", " + file.kind.rawValue)
+                    }
+                    if changes.files.count > 50 { Text("and \(changes.files.count - 50) more") }
+                }.font(.callout).foregroundStyle(.secondary).padding(.top, 6).frame(maxWidth: .infinity, alignment: .leading)
+            } label: {
+                Text(changes.title).font(.callout.weight(.medium))
+            }
+            Button(changes.undone == true ? "Redo" : "Undo", systemImage: changes.undone == true ? "arrow.uturn.forward" : "arrow.uturn.backward") {
+                model.toggleChanges(message)
+            }.disabled(model.locked).help(changes.undone == true ? "Bring these changes back" : "Put these files back as they were")
+        }
+    }
+
+    private func symbol(_ kind: FileChange.Kind) -> String {
+        switch kind {
+        case .added: "plus"
+        case .changed: "pencil"
+        case .removed: "minus"
+        }
+    }
+}

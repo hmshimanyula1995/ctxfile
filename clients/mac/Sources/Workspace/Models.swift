@@ -87,6 +87,8 @@ struct Message: Identifiable, Codable, Sendable {
     var work: WorkRecord? = nil
     var suggestion: Proposal? = nil
     var contributions: [Contribution]? = nil
+    /// The files the agent changed for this answer.
+    var changes: FileChanges? = nil
     var pinned: Bool? = nil
     var desktopID: UUID? = nil
     var sharedKey: String?
@@ -139,6 +141,7 @@ struct Conversation: Identifiable, Codable, Sendable {
 enum WorkspaceFailure: String, Error, Sendable {
     case sync, paused, github, branch, publish, session, sessionInUse
     case missing, install, signIn, client, plan, timeout, blocked
+    case undo, noUndo
     case file, limit, update, microphone, provider, credential, folder, invalid, offline, helper, keychain, connection, history, historyInUse, cancelled
     var message: String {
         switch self {
@@ -152,6 +155,8 @@ enum WorkspaceFailure: String, Error, Sendable {
             "Couldn’t confirm the draft. Check GitHub for an existing pull request, then review the branch again."
         case .missing: "Set up this provider in Connections, then retry."
         case .install: "The installer couldn’t finish. Check your connection and try again, or get the client from the provider’s page."
+        case .undo: "Couldn’t put the files back. That works for a week, as long as the project is in the same place."
+        case .noUndo: "This project is too large for ctxfile to undo changes. Save your work, for example with a commit, and send again to go on without undo."
         case .signIn: "Sign in with your provider in Connections, then retry."
         case .client: "The client couldn’t finish. Check sign-in, plan access and client updates."
         case .plan: "The lead couldn’t make a valid plan. Try again or choose Direct."

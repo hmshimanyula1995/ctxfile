@@ -68,6 +68,11 @@ export interface ProviderAdapter {
   /** The client prints an event as soon as it starts, so silence means it never got going. */
   announces?: boolean;
   work: (turn: WorkTurn) => Invocation;
+  /**
+   * Work with what the user set up in the client: tools, skills, servers and rules. Only for clients that
+   * can leave out what the project itself brings along, since a downloaded one could bring anything.
+   */
+  full?: (turn: WorkTurn) => Invocation;
   /** Only for clients that can be given ctxfile's own tools without bringing others. */
   control?: (turn: ControlTurn) => Invocation;
   /** macOS puts limits around the client in a project. Not for clients that already limit themselves, since only one can. */

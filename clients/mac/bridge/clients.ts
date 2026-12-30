@@ -75,6 +75,10 @@ export function environment(client: Client) {
   };
 }
 
+/** The same with the places where the user's own tools usually are, such as the servers they set up. */
+const ownPath = (client: Client) =>
+  [environment(client).PATH, join(client.home, ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin"].join(":");
+
 // Each bridge invocation owns its children and everything they start, and ends all of it.
 export async function execute({
   client,
@@ -345,7 +349,7 @@ interface TurnOptions {
   model?: string;
   signal?: AbortSignal;
   /** Present when the agent may use a project. Without it, the client runs in an empty folder with no tools. */
-  project?: { root: string; edit: boolean; step?: (text: string) => void };
+  project?: { root: string; edit: boolean; full?: boolean; step?: (text: string) => void };
   /** Present when the agent may use the computer, through ctxfile's own tools only. */
   control?: { url: string; token: string };
 }
@@ -379,10 +383,11 @@ export async function subscription({
       writeFileSync(file, prompt, { flag: "wx", mode: 0o600 });
       return file;
     };
+    const full = project?.full ? adapter.full : undefined;
     const invocation = control
       ? adapter.control?.({ prompt, model, url: control.url, tokenName: TOKEN })
       : project
-        ? adapter.work({ prompt, model, promptFile, root: project.root, edit: project.edit })
+        ? (full ?? adapter.work)({ prompt, model, promptFile, root: project.root, edit: project.edit })
         : adapter.invoke({ prompt, model, promptFile });
     if (!invocation) return { error: "client" };
     const result = await execute({
@@ -390,10 +395,12 @@ export async function subscription({
       cwd: project?.root ?? cwd,
       ...invocation,
       signal,
-      limits: project && adapter.bounded ? boundary(project.root, home, adapter.executable) : undefined,
-      extra: control ? { [TOKEN]: control.token, MCP_TOOL_TIMEOUT: String(CONTROL_WAIT) } : undefined,
+      // The user's own tools keep files in places that these limits would close.
+      limits: project && adapter.bounded && !full ? boundary(project.root, home, adapter.executable) : undefined,
+      extra: control ? { [TOKEN]: control.token, MCP_TOOL_TIMEOUT: String(CONTROL_WAIT) } : full ? { PATH: ownPath(client) } : undefined,
       timeout: project || control ? 900_000 : 180_000,
-      silence: adapter.announces ? startLimit : undefined,
+      // The user's own servers start first, and some take their time.
+      silence: adapter.announces ? startLimit * (full ? 4 : 1) : undefined,
       cap: project || control ? 64_000_000 : undefined,
       line: (row) => {
         const answering = modelID.safeParse(adapter.model?.(row));

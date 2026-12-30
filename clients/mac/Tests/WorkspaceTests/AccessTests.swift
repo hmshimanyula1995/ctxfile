@@ -1,0 +1,162 @@
+import Foundation
+import Testing
+@testable import Workspace
+
+private let root = "/tmp/shop"
+private let id = UUID(uuidString: "7E9B1C52-4C0D-4E6B-9F6A-2B1D3C4E5F60")!
+
+/// Plays the engine and an agent that changes one file.
+private actor Engine {
+    private(set) var asked: [Request] = []
+    var calls: [String] { asked.map(\.action) }
+    private let checkpoint: UUID?
+    private let kept: [String]
+    private let answer: @Sendable (Request) async throws -> Reply
+
+    init(checkpoint: UUID? = id, kept: [String] = [], answer: @escaping @Sendable (Request) async throws -> Reply = { _ in Reply(text: "Done") }) {
+        self.checkpoint = checkpoint
+        self.kept = kept
+        self.answer = answer
+    }
+
+    func run(_ request: Request) async throws -> Reply {
+        asked.append(request)
+        switch request.action {
+        case "checkpoint": return Reply(checkpoint: checkpoint)
+        case "changes": return Reply(changes: [FileChange(path: "cart.ts", kind: .changed)])
+        case "restore": return Reply(kept: kept)
+        case "subscription": return try await answer(request)
+        default: return Reply()
+        }
+    }
+}
+
+@MainActor private func workspace(_ access: ProjectAccess, preferences: UserDefaults? = nil) throws -> WorkspaceModel {
+    let store = try preferences ?? #require(UserDefaults(suiteName: "access-tests-" + UUID().uuidString))
+    let model = WorkspaceModel(preferences: store)
+    model.accounts = [.claude: .ready, .gemini: .ready]
+    model.active = Conversation(root: root, lead: .claude)
+    model.access = access
+    model.draft = "Fix the cart"
+    return model
+}
+
+// The engine's tests read the same file, so a change on either side fails on both.
+@Test func accessMatchesTheEngine() throws {
+    let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appending(path: "Fixtures/access.json")
+    let shared = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+    let folder = "/nowhere/shop"
+    let requests = [
+        Request(action: "subscription", agent: .claude, text: "Fix it", context: "", project: ProjectWork(root: folder, access: .full)),
+        Request(action: "checkpoint", root: folder),
+        Request(action: "changes", root: folder, checkpoint: id),
+        Request(action: "restore", root: folder, checkpoint: id, again: true),
+    ]
+    let sent = try requests.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) }
+    #expect(NSArray(array: sent) == NSArray(array: try #require(shared["requests"] as? [Any])))
+    let reply = try JSONDecoder().decode(Reply.self, from: JSONSerialization.data(withJSONObject: #require(shared["reply"])))
+    #expect(reply.changes?.map(\.kind) == [.changed, .added, .removed])
+}
+
+@Test @MainActor func accessBelongsToTheProjectAndStays() throws {
+    let store = try #require(UserDefaults(suiteName: "access-tests-" + UUID().uuidString))
+    let model = try workspace(.edit, preferences: store)
+    #expect(model.projectWork == ProjectWork(root: root, access: .edit))
+    model.active = Conversation(root: "/tmp/other", lead: .claude)
+    #expect(model.access == .talk && model.projectWork == nil)
+    model.active = Conversation(lead: .claude)
+    model.access = .full
+    #expect(model.access == .talk && model.projectAccess == [root: .edit])
+
+    let next = WorkspaceModel(preferences: store)
+    next.loadAccess()
+    #expect(next.projectAccess == [root: .edit])
+}
+
+@Test @MainActor func changesComeWithTheAnswerAndCanBeTakenBack() async throws {
+    let model = try workspace(.edit)
+    let engine = Engine()
+    await model.beginTurn(question: "Fix the cart") { try await engine.run($0) }?.value
+    #expect(await Array(engine.calls.prefix(3)) == ["checkpoint", "subscription", "changes"])
+    #expect(await engine.asked[1].project == ProjectWork(root: root, access: .edit))
+    let answer = try #require(model.active.messages.last)
+    #expect(answer.text == "Done" && answer.changes?.files.map(\.path) == ["cart.ts"])
+    #expect(answer.changes?.title == "Changed 1 file")
+
+    await model.toggleChanges(answer.id) { try await engine.run($0) }?.value
+    #expect(model.active.messages.last?.changes?.title == "Changes to 1 file undone")
+    await model.toggleChanges(answer.id) { try await engine.run($0) }?.value
+    #expect(model.active.messages.last?.changes?.undone == false && model.notice == nil && !model.locked)
+    #expect(await engine.asked.suffix(2).map(\.again) == [nil, true])
+}
+
+@Test @MainActor func filesSomeoneChangedSinceAreNamed() async throws {
+    let model = try workspace(.edit)
+    let engine = Engine(kept: ["cart.ts"])
+    await model.beginTurn(question: "Fix the cart") { try await engine.run($0) }?.value
+    let answer = try #require(model.active.messages.last)
+    await model.toggleChanges(answer.id) { try await engine.run($0) }?.value
+    // Nothing was put back, so the button still says "Undo".
+    #expect(model.active.messages.last?.changes?.undone == nil)
+    #expect(model.notice?.contains("cart.ts") == true)
+}
+
+@Test @MainActor func aStopLeavesTheWayBack() async throws {
+    let model = try workspace(.full)
+    let engine = Engine { _ in
+        try await Task.sleep(for: .seconds(60))
+        return Reply(text: "Too late")
+    }
+    let task = try #require(model.beginTurn(question: "Fix the cart") { try await engine.run($0) })
+    while await !engine.calls.contains("subscription") { try await Task.sleep(for: .milliseconds(5)) }
+    model.stop()
+    await task.value
+    #expect(await engine.calls == ["checkpoint", "subscription", "changes"])
+    let last = try #require(model.active.messages.last)
+    #expect(last.source == "Unfinished" && last.changes?.checkpoint == id && last.text.contains("cart.ts"))
+    #expect(model.failures[.claude] == WorkspaceFailure.cancelled.message && model.draft == "Fix the cart")
+}
+
+@Test @MainActor func aProjectTooLargeForUndoSaysSoFirst() async throws {
+    let model = try workspace(.edit)
+    let engine = Engine(checkpoint: nil)
+    await model.beginTurn(question: "Fix the cart") { try await engine.run($0) }?.value
+    #expect(await engine.calls == ["checkpoint"])
+    #expect(model.failures[.claude] == WorkspaceFailure.noUndo.message && model.draft == "Fix the cart")
+    await model.beginTurn(question: "Fix the cart") { try await engine.run($0) }?.value
+    #expect(await Array(engine.calls.prefix(3)) == ["checkpoint", "checkpoint", "subscription"])
+    #expect(model.active.messages.last?.text == "Done" && model.active.messages.last?.changes == nil)
+}
+
+@Test @MainActor func lookingNeedsNoWayBackAndTalkingGetsNoProject() async throws {
+    for (access, work) in [(ProjectAccess.read, ProjectWork(root: root, access: .read)), (.talk, nil)] {
+        let model = try workspace(access)
+        let engine = Engine()
+        await model.beginTurn(question: "Look") { try await engine.run($0) }?.value
+        let asked = await engine.asked
+        #expect(asked.first?.action == "subscription" && asked.first?.project == work)
+        #expect(!asked.contains { $0.action == "changes" })
+    }
+}
+
+@Test func onlyTheLeadChangesFiles() async throws {
+    let engine = Engine()
+    let work = ProjectWork(root: root, access: .full)
+    _ = try await LeadTurn(lead: .claude, team: [.gemini, .chatgpt], question: "Fix", context: "", tagged: true, project: work)
+        .run { try await engine.run($0) }
+    let asked = await engine.asked
+    #expect(asked.count == 5)
+    #expect(asked.filter { $0.agent != .claude }.allSatisfy { $0.project == ProjectWork(root: root, access: .read) })
+    #expect(asked.last?.agent == .claude && asked.last?.project == work)
+}
+
+@Test func theLeadAnswersFromTheProjectAndNotFromItsPlan() async throws {
+    let engine = Engine { request in Reply(text: request.project == nil ? #"{"answer":"A guess"}"# : "Seen") }
+    let plain = try await LeadTurn(lead: .claude, team: [.gemini], question: "What is wrong?", context: "").run { try await engine.run($0) }
+    #expect(plain.text == "A guess")
+    let work = ProjectWork(root: root, access: .read)
+    let answer = try await LeadTurn(lead: .claude, team: [.gemini], question: "What is wrong?", context: "", project: work)
+        .run { try await engine.run($0) }
+    #expect(answer.text == "Seen")
+    #expect(await engine.asked.map(\.project) == [nil, nil, work])
+}

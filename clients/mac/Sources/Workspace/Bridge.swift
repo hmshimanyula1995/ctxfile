@@ -28,6 +28,9 @@ struct Request: Encodable, Sendable {
     var sessionID: UUID?
     var cursor: String?
     var repository: String?
+    var project: ProjectWork?
+    var checkpoint: UUID?
+    var again: Bool?
 }
 
 struct ProjectTask: Identifiable, Decodable, Sendable {
@@ -49,6 +52,10 @@ struct Reply: Decodable, Sendable {
     var accounts: [String: AccountStatus]?
     /// How much of each plan is used. It can come with an error, when that error is that nothing is left.
     var limits: [String: PlanLimits]?
+    var checkpoint: UUID?
+    var changes: [FileChange]?
+    /// Files that weren't put back, because someone changed them since.
+    var kept: [String]?
     var registrations: [String: String]?
     var projects: [ProjectSummary]?
     var map: MemoryMap?

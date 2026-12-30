@@ -177,6 +177,11 @@ struct PanelView: View {
                                 ? (model.mode == .lead || model.tagged ? "Lead" : "Direct") : "Assistant")
                     }
                 }
+                if let work = model.projectWork, let lead = model.lead, !model.useAPI.contains(lead),
+                    let words = work.access.explanation(for: lead.name, in: URL(fileURLWithPath: work.root).lastPathComponent)
+                {
+                    Label(words, systemImage: work.access.symbol).fixedSize(horizontal: false, vertical: true)
+                }
                 if !model.useAPI.isDisjoint(with: model.participants) {
                     Text("API connections use separate billing.").foregroundStyle(.orange)
                 }

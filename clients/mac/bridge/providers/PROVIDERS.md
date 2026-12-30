@@ -16,6 +16,16 @@ The runner checks the per-user `Library/Application Support/ctxfile/Clients` and
 - **Sign-in** always runs in the vendor’s unmodified client. ctxfile gets no password, code or token, and only asks for the status afterwards. `signsInByBrowser` is for clients that open the browser and finish by themselves. Claude Code signs in in its own Terminal window, because Anthropic’s terms don’t let other apps offer that login. Keep it that way.
 - **Limits** come from the client: `limits` asks for them without using the plan, `limitsIn` reads them from the output of an answer. Clients without either show none. Never estimate them.
 
+### Working in a project
+
+The person chooses per project how far agents may go. The engine gets it as `project` with a request, and a request without it runs in an empty folder with no tools, as before. [LeadTurn](../../Sources/Workspace/LeadTurn.swift) gives the choice to the lead only. Assistants never get more than reading.
+
+- **Read files** and **Change files** use `work`: file tools only, inside the limits in [protection.ts](../protection.ts), with nothing the person set up in the client.
+- **Full agent** uses `full`: the client starts with the person’s own skills, servers and rules, and refuses what they haven’t allowed there. It must never bypass the client’s permissions, and must leave out what the project itself brings, since a downloaded one could start programs. Claude Code gets `--setting-sources user`. Codex gets a `projects` table that marks the project as untrusted, as one table, because the dotted form of that setting doesn’t replace the saved one. An adapter without `full` changes files instead.
+- Files that hold secrets stay closed in every mode.
+
+Before an agent may change files, [undo.ts](../undo.ts) sets the project’s files aside in `~/.ctxfile/undo`. It then keeps only those that changed, for a week. It doesn’t use the project’s Git data. A file that was changed again since is never overwritten. Files that Git ignores and files that hold secrets aren’t set aside. Above 30,000 files or 500 MB there is no undo, and the app says so before the first change.
+
 **Model** accepts an ID supported by the installed CLI. Reset clears the override. Optional API connections use their own model IDs and Keychain entries. **Direct & Lead** opts that provider into API billing for the app session. Review shows the route before sending. API comparison sends independently to each selected endpoint.
 
 ## ChatGPT · [codex.ts](codex.ts)

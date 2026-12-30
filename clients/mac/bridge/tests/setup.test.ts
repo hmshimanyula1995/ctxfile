@@ -51,7 +51,7 @@ it("agrees with the Mac app on who can be set up, and how", async () => {
 describe("installing a client", () => {
   it("runs the company's own installer in the user's home, without questions or keys of the user", async () => {
     const { services, asked } = serving(installs + 'env > "$HOME/seen"\npwd >> "$HOME/seen"\n');
-    process.env.OPENAI_API_KEY = "private";
+    process.env.OPENAI_API_KEY = "sk-of-the-user";
     try {
       expect(await perform({ action: "install", agent: "chatgpt" }, services)).toEqual({});
     } finally {
@@ -62,7 +62,7 @@ describe("installing a client", () => {
     expect(seen).toContain("CODEX_NON_INTERACTIVE=1");
     // The installer leaves the user's shell settings alone when its folder is already known.
     expect(seen).toContain("PATH=" + join(home, ".local/bin") + ":");
-    expect(seen).not.toContain("private");
+    expect(seen).not.toContain("sk-of-the-user");
     expect(existsSync(seen.trim().split("\n").at(-1)!)).toBe(false);
   });
 

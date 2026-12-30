@@ -64,6 +64,43 @@ export default function MacGuide() {
         Use <Link href="/docs/providers#open">Open</Link> to visit a provider’s Mac app or website. Workspace
         turns may only appear in ctxfile.
       </p>
+      <h2 id="access">Let agents work in your project</h2>
+      <p>
+        Choose a folder with <strong>Project</strong>. The menu next to it says how far agents may go there.
+        Each project has its own setting, and it starts with the first one.
+      </p>
+      <ul>
+        <li>
+          <strong>Only this thread</strong>: agents see the thread and what you attach.
+        </li>
+        <li>
+          <strong>Read files</strong>: they can also look through the project.
+        </li>
+        <li>
+          <strong>Change files</strong>: they can also edit files in the project. They don’t get your own
+          tools, and commands that Codex runs can only write in the project.
+        </li>
+        <li>
+          <strong>Full agent</strong>: Claude Code and Codex use the skills, servers and rules you set up in
+          them. What you allowed there is allowed here, and everything else is refused. Hooks, servers and
+          settings that come with the project don’t run. Gemini, Grok and Muse can change files.
+        </li>
+      </ul>
+      <p>
+        In a team, only the lead can change files. Assistants can read them. Files that hold secrets, such as{" "}
+        <code>.env</code>, are closed to the agents’ file tools in every mode. In Full agent, commands follow
+        the rules you set in the client.
+      </p>
+      <h3>Undo what an agent changed</h3>
+      <p>
+        Each answer lists the files that the agent changed. <strong>Undo</strong> puts them back exactly as
+        they were, and <strong>Redo</strong> brings the changes back. It also works when you stopped the agent,
+        and in folders without Git. A file that was changed again since stays as it is, and ctxfile names it.
+      </p>
+      <p>
+        Undo works for a week. It covers files in the project that Git doesn’t ignore, up to 30,000 files or
+        500 MB. It can’t take back what a command did elsewhere.
+      </p>
       <h2 id="desktop">Continue in ChatGPT or Claude on your Mac</h2>
       <ol>
         <li>

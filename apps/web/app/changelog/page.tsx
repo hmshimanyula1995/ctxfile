@@ -24,6 +24,12 @@ export default function Changelog() {
             <span className="log-date">Next</span>
             <div className="log-body">
               <span className="log-tag">Next Mac preview</span>
+              <h2>Let agents work in your project, and undo what they change</h2>
+              <p>
+                Choose for each project whether agents only see the thread, read files, change files or work{" "}
+                <Link href="/docs/mac#access">with your own tools and rules</Link>. An answer lists the files that
+                changed, and <strong>Undo</strong> puts them back, with or without Git.
+              </p>
               <h2>Set up your agents with one click</h2>
               <p>
                 <strong>Set up</strong> in Connections installs Codex or Claude Code with the provider’s own

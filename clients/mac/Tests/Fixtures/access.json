@@ -1,0 +1,9 @@
+{
+  "requests": [
+    { "action": "subscription", "agent": "claude", "text": "Fix it", "context": "", "project": { "root": "/nowhere/shop", "access": "full" } },
+    { "action": "checkpoint", "root": "/nowhere/shop" },
+    { "action": "changes", "root": "/nowhere/shop", "checkpoint": "7E9B1C52-4C0D-4E6B-9F6A-2B1D3C4E5F60" },
+    { "action": "restore", "root": "/nowhere/shop", "checkpoint": "7E9B1C52-4C0D-4E6B-9F6A-2B1D3C4E5F60", "again": true }
+  ],
+  "reply": { "changes": [{ "path": "cart.ts", "kind": "changed" }, { "path": "new.ts", "kind": "added" }, { "path": "old.ts", "kind": "removed" }] }
+}

@@ -191,6 +191,26 @@ export const codex: ProviderAdapter = {
       "-",
     ],
   }),
+  // Codex reads settings from a project only when the user trusts it, and those can start programs. This
+  // forgets that trust for the one run. The dotted form of the setting would add to the list instead.
+  full: ({ prompt, model, root }) => ({
+    input: prompt,
+    args: [
+      "exec",
+      "--skip-git-repo-check",
+      "--ephemeral",
+      ...limits(root, true),
+      "-c",
+      "projects={" + JSON.stringify(root) + '={trust_level="untrusted"}}',
+      "--cd",
+      root,
+      "-c",
+      'forced_login_method="chatgpt"',
+      ...modelArgs(model),
+      "--json",
+      "-",
+    ],
+  }),
   step(line) {
     const row = read(line);
     if (row?.type !== "item.started" && row?.type !== "item.completed") return;

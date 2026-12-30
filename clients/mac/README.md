@@ -8,6 +8,17 @@ The current 0.3.0 preview is a local build. Public distribution is pending. For 
 
 The app bundles Node and the ctxfile server. Open **Connections** and choose **Set up** next to ChatGPT or Claude. ctxfile runs the provider’s own installer and opens the sign-in: in your browser for ChatGPT, in Claude Code’s own Terminal window for Claude. For the other providers, choose **Get client**, then **Sign in**. ctxfile checks the account when the sign-in ends. Where the client tells how much of your plan is used, Connections shows it. API keys are optional.
 
+## Let agents work in a project
+
+Choose a folder with **Project**. The menu next to it says how far agents may go there:
+
+- **Only this thread**: they see the thread and what you attach. This is the default.
+- **Read files**: they can look through the project.
+- **Change files**: they can also edit files in the project. They don’t get your own tools, and commands that Codex runs can only write in the project.
+- **Full agent**: Claude Code and Codex use the skills, servers and rules you set up in them. What you allowed there is allowed here, and everything else is refused. Hooks, servers and settings that come with the project don’t run.
+
+An answer lists the files that the agent changed. **Undo** puts them back exactly, with or without Git, for a week. Files that someone changed again since stay as they are. Undo covers files in the project that Git doesn’t ignore. It can’t take back what a command did elsewhere.
+
 ## Try a handoff
 
 1. Choose **Lead**, select ChatGPT and allow Gemini as an assistant.
