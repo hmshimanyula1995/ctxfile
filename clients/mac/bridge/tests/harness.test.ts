@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { IngestStore, memoryInputSchema } from "ctxfile";
+import { IngestStore, ingestInputSchema, memoryInputSchema } from "ctxfile";
 import { agentIDs } from "../../shared/voice.js";
 import type { AgentResult, AgentRun } from "../harness/agents.js";
 import { SharedContext } from "../harness/context.js";
@@ -716,6 +716,20 @@ describe("saved memory", () => {
     );
     store.close();
     expect(await context()).not.toContain("push to main");
+  });
+
+  it("leaves out rules from private threads, for the voice and for the work it hands out", async () => {
+    await library("Deploys happen on Fridays", "project");
+    const session = { session_id: "s1", thread: "Between us", summary: "Talked", user_directives: ["Never name Dr Weiss"] };
+    const store = new IngestStore(join(cache(), "ingest.db"));
+    store.ingest(root, ingestInputSchema.parse({ ctxfile_ingest_schema: "2", source: { harness: "claude-code" }, session }));
+    store.setThreadPrivate(root, store.listThreads(root)[0]!.id, true);
+    store.memory.approveAllPending(root);
+    store.close();
+    expect((await call("look_at_project", { what: "memory" })).message).toBe("[project] Deploys happen on Fridays");
+    const text = await context();
+    expect(text).toContain("Fridays");
+    expect(text).not.toContain("Weiss");
   });
 
   it("stays out of private chats, and out of everything when it is off or paused", async () => {

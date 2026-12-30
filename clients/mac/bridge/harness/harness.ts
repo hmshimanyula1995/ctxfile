@@ -526,7 +526,8 @@ export class Harness {
       return [...threads.map((thread) => "Thread: " + thread.title), ...open].join("\n");
     }
     const action = { overview: "snapshot", git_activity: "activity", memory: "memory" }[what];
-    const reply = await perform({ action, root }, this.services);
+    // The voice is a service of its own and reads this aloud, so it gets no rule from a private thread.
+    const reply = await perform({ action, root, ...(what === "memory" ? { publicOnly: true } : {}) }, this.services);
     if (reply.error) throw new ToolProblem("That part of the project isn’t available.");
     return reply.text ?? "";
   }

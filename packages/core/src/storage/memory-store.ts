@@ -282,6 +282,12 @@ export class MemoryStore {
     return true;
   }
 
+  /** The thread a memory was said in, for `import` when it is written anew. */
+  saidIn(id: number): number | null {
+    const row = this.db.prepare("SELECT thread_id FROM memories WHERE id = ?").get(id) as Pick<MemoryRow, "thread_id"> | undefined;
+    return row?.thread_id ?? null;
+  }
+
   /** Rejects (tombstones) one memory visible from this root, pending or active. */
   reject(root: string, id: number, now = Date.now()): boolean {
     return (

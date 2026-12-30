@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { IngestStore, type TaskActor } from "ctxfile";
+import { IngestStore, ingestInputSchema, type TaskActor } from "ctxfile";
 import { perform } from "../service.js";
 
 let cacheDir: string, root: string;
@@ -219,4 +219,26 @@ it("offers no task of a private thread, and none of a thread that is gone", asyn
   expect((await call({ action: "task", root, taskID: ids.Checkout })).text).toContain("The instructions");
   for (const thread of ["Überraschung", "Old"]) expect(await call({ action: "task", root, taskID: ids[thread] })).toEqual({ error: "invalid" });
   expect((await exchange()).hints).not.toMatch(/Überraschung|Old/);
+});
+
+it("keeps a rule from a private thread private when its words are corrected", async () => {
+  const session = { session_id: "s1", thread: "Between us", summary: "Talked", user_directives: ["Never name Dr Weis"] };
+  const store = new IngestStore(join(cacheDir, "ingest.db"));
+  try {
+    store.ingest(root, ingestInputSchema.parse({ ctxfile_ingest_schema: "2", source: { harness: "claude-code" }, session }));
+    store.setThreadPrivate(root, store.listThreads(root)[0]!.id, true);
+    const { facts = [] } = await call({ action: "library", operation: "list", root });
+    const edited = await call({ action: "library", operation: "edit", root, fact: facts[0], text: "Never name Dr Weiss" });
+    await call({ action: "library", operation: "approve", root, fact: edited.facts?.[0] });
+    // Nothing for the vault, the map or clients on the network.
+    expect(store.memory.list(root, { withPrivate: false })).toEqual([]);
+    expect(store.exportSyncEntries(root).filter(({ naturalId }) => naturalId.startsWith("memory:")).every(({ onlyWith }) => onlyWith)).toBe(true);
+    expect((await call({ action: "map" })).map?.points.filter(({ kind }) => kind === "fact")).toEqual([]);
+    // The user approved it for the agents they talk to here.
+    expect((await exchange()).hints).toContain("Dr Weiss");
+    expect((await call({ action: "memory", root })).text).toContain("Dr Weiss");
+    expect((await call({ action: "memory", root, publicOnly: true })).text).toBe("");
+  } finally {
+    store.close();
+  }
 });

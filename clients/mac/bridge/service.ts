@@ -128,7 +128,8 @@ const schema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("task"), root: z.string().startsWith("/"), taskID: z.string().min(1).max(128) }),
   z.object({ action: z.literal("threads"), root: z.string().startsWith("/") }),
   z.object({ action: z.literal("resume"), root: z.string().startsWith("/"), id: z.number().int().positive() }),
-  z.object({ action: z.literal("memory"), root: z.string().startsWith("/"), projectOnly: z.boolean().optional() }),
+  /** `publicOnly` leaves out rules from private threads. */
+  z.object({ action: z.literal("memory"), root: z.string().startsWith("/"), projectOnly: z.boolean().optional(), publicOnly: z.boolean().optional() }),
   z.strictObject({
     action: z.literal("append"),
     root: z.string().startsWith("/"),
@@ -263,7 +264,7 @@ function project(input: ProjectRequest, directory: string): Result {
       return { text: clean(summary.join("\n")) };
     }
     if (input.action === "memory") {
-      const entries = store.memory.list(root, { status: "active", scope: input.projectOnly ? "project" : "all" });
+      const entries = store.memory.list(root, { status: "active", scope: input.projectOnly ? "project" : "all", withPrivate: !input.publicOnly });
       return {
         text: clean(entries.map((item) => "[" + item.scope + "] " + item.text).join("\n")).slice(0, 40000),
       };
