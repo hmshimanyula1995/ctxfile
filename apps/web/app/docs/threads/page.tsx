@@ -133,7 +133,9 @@ session  { ..., thread_id, continues_from }   // an ingested digest`}</pre>
         the relay cannot read it. On the relay&apos;s computer, run{" "}
         <code>ctxfile-relay grants issue --vault &lt;id&gt; --thread &lt;title&gt; --data-dir &lt;folder&gt;</code>{" "}
         with the data folder the relay was started with. The recipient adds the relay&apos;s <code>/mcp</code> address with that token to their AI tool, and
-        their agent calls <code>continue_thread</code>. The relay writes down every use of the grant. See{" "}
+        their agent calls <code>continue_thread</code>. With <code>--permission read+ingest</code> they can also
+        add to the thread. What you and others saved there stays as it is; they can only change their own saves.
+        The relay writes down every use of the grant. See{" "}
         <Link href="/docs/sync">Sync</Link>. There is no shared context for several users yet.
       </p>
 

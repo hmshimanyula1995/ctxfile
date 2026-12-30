@@ -91,6 +91,38 @@ export default function Changelog() {
           </article>
 
           <article className="log-entry">
+            <span className="log-date">Next</span>
+            <div className="log-body">
+              <span className="log-tag">Next relay release</span>
+              <h2>Whoever you share with can add, and not take away</h2>
+              <p>
+                Update your relay if you share threads with <code>read+ingest</code> or connect chat apps to it.
+              </p>
+              <ul>
+                <li>
+                  Somebody you gave a thread to could overwrite what you had saved there, also on your own
+                  computer. Now they can only add to it and change their own saves.
+                </li>
+                <li>
+                  A chat app gets <a href="/docs/sync">a token of its own</a> that can&apos;t open, share or delete
+                  the vault. Older tokens keep all rights, so replace those you gave to an app.
+                </li>
+                <li>
+                  <code>ctxfile vault create</code> and <code>join</code> no longer replace the token of another
+                  vault on this computer.
+                </li>
+                <li>
+                  One vault can&apos;t fill the relay&apos;s disk any more, and a thread whose record is damaged
+                  counts as private.
+                </li>
+                <li>
+                  Sharing between organizations proves who asks for one exact grant. Update both relays together.
+                </li>
+              </ul>
+            </div>
+          </article>
+
+          <article className="log-entry">
             <span className="log-date">2026-12-26</span>
             <div className="log-body">
               <span className="log-tag">v0.8.0 · relay 0.6.0</span>

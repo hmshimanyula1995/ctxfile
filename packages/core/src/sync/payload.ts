@@ -119,6 +119,20 @@ export function syncPayloadKind(payload: Uint8Array): string | null {
   }
 }
 
+/** What nothing works without, since the first version. One record that lacks it must not stop all others. */
+const NEEDED = {
+  session: { strings: ["harness", "session_id", "summary"], numbers: ["ingested_at", "updated_at"] },
+  thread: { strings: ["title"], numbers: ["created_at", "last_active"] },
+  memory: { strings: ["memory_id", "category", "text"], numbers: ["created_at", "updated_at"] },
+} as const;
+
+/** The latest time a date can hold. */
+const MAX_TIME = 8.64e15;
+
+function hasNeeded(record: Record<string, unknown>, { strings, numbers }: { strings: readonly string[]; numbers: readonly string[] }): boolean {
+  return strings.every((name) => typeof record[name] === "string") && numbers.every((name) => typeof record[name] === "number" && Math.abs(record[name]) <= MAX_TIME);
+}
+
 export function parseSyncPayload(payload: Uint8Array): SyncPayload | null {
   try {
     const parsed: unknown = JSON.parse(textDecoder.decode(payload));
@@ -139,7 +153,8 @@ export function parseSyncPayload(payload: Uint8Array): SyncPayload | null {
         Number.isFinite(p.unfrozen_at);
       return ok ? { kind: "task_freeze", thread: p.thread as string, frozen_at: p.frozen_at as number, unfrozen_at: p.unfrozen_at as number } : null;
     }
-    return kind === "session" || kind === "thread" || kind === "memory" ? (parsed as SyncPayload) : null;
+    if (kind !== "session" && kind !== "thread" && kind !== "memory") return null;
+    return hasNeeded(parsed as Record<string, unknown>, NEEDED[kind]) ? (parsed as SyncPayload) : null;
   } catch {
     return null;
   }

@@ -7,8 +7,8 @@ import type { SyncBlobMeta } from "ctxfile";
  * The relay's datastore. One SQLite file under the data directory (an R2/
  * object-store backend slots in behind the same methods for the hosted
  * deployment). Blobs are ciphertext; vault metadata is wraps and salts;
- * tokens are stored as hashes; the audit table is append-only by convention —
- * nothing in this codebase updates or deletes audit rows.
+ * tokens are stored as hashes; the audit table is append-only by convention:
+ * no row is ever deleted, and only deleting a vault takes names out of its rows.
  */
 
 export interface VaultRow {
@@ -66,13 +66,28 @@ export interface AuditRow {
   org_id: string | null;
 }
 
-/** Every scope a full device token carries. Tokens minted before tasks
-    existed hold only the first two; the relay treats read:context and
-    write:sessions as implying the task scopes for device tokens. */
-export const DEVICE_SCOPES = ["read:context", "write:sessions", "read:tasks", "write:tasks"] as const;
+/** What an app may do with a vault, a chat app for example. Tokens minted
+    before tasks existed hold only the first two; the relay treats read:context
+    and write:sessions as implying the task scopes. */
+export const APP_SCOPES = ["read:context", "write:sessions", "read:tasks", "write:tasks"] as const;
+/** The right to the vault itself: its key wraps, stored records, grants, push
+    targets and end. Only the user's own devices have it. */
+export const MANAGE_SCOPE = "manage:vault";
+export const DEVICE_SCOPES = [...APP_SCOPES, MANAGE_SCOPE] as const;
+/** The data folder's format. From 1 on, a token says whether it may manage its vault. */
+const FORMAT = 1;
 
 /** Outcome of a (possibly conditional) blob write. */
 export type BlobPutResult = "stored" | "stale" | "conflict";
+
+/** Shown to whoever tried to store something. */
+export class VaultFull extends Error {
+  constructor(maxBytes: number) {
+    super(`this vault is full: it may hold ${Math.round(maxBytes / 1024 / 1024)} MB on this relay. Its operator can raise that with CTXFILE_RELAY_MAX_VAULT_MB`);
+  }
+}
+/** What a stored record takes besides its data. Counted, or empty records would be free. */
+const RECORD_BYTES = 200;
 
 export interface ApproverKeyRow {
   vault_id: string;
@@ -101,12 +116,16 @@ export function mintToken(): string {
 }
 
 /** Where a vault leaves traces once somebody works with it. */
-const USED_TABLES = ["blobs", "federation_grants", "federation_imports", "approver_keys", "push_outbox", "push_targets"];
+const USED_TABLES = ["blobs", "guest_saves", "federation_grants", "federation_imports", "approver_keys", "push_outbox", "push_targets"];
 
 export class RelayDb {
   readonly db: Database.Database;
 
-  constructor(dataDir: string) {
+  /** `maxVaultBytes` is how much one vault may store; 0 means any amount. */
+  constructor(
+    dataDir: string,
+    private readonly maxVaultBytes = 0
+  ) {
     this.db = new Database(path.join(dataDir, "relay.db"));
     this.db.pragma("journal_mode = WAL");
     // Deleted rows are overwritten, not just unlinked, so a deleted vault's
@@ -179,6 +198,14 @@ export class RelayDb {
         version INTEGER NOT NULL,
         PRIMARY KEY (vault_id, blob_id)
       );
+      -- Which records a handoff grant saved, and as which version.
+      CREATE TABLE IF NOT EXISTS guest_saves (
+        vault_id TEXT NOT NULL,
+        blob_id TEXT NOT NULL,
+        token_id TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        PRIMARY KEY (vault_id, blob_id)
+      );
       CREATE TABLE IF NOT EXISTS trusted_orgs (
         org_id TEXT PRIMARY KEY,
         public_key_pem TEXT NOT NULL,
@@ -203,13 +230,26 @@ export class RelayDb {
         PRIMARY KEY (vault_id, key_id)
       );
     `);
+    this.db.transaction(() => this.upgrade()).immediate();
+  }
+
+  /** Before tokens said so, each that could read and write could also manage
+      its vault. Those may be on somebody's devices, so they go on as they were. */
+  private upgrade(): void {
+    if ((this.db.pragma("user_version", { simple: true }) as number) >= FORMAT) return;
+    for (const { id, scopes } of this.db.prepare("SELECT id, scopes FROM tokens WHERE kind = 'vault'").all() as Pick<TokenRow, "id" | "scopes">[]) {
+      const held = JSON.parse(scopes) as string[];
+      if (!["read:context", "write:sessions"].every((scope) => held.includes(scope))) continue;
+      this.db.prepare("UPDATE tokens SET scopes = ? WHERE id = ?").run(JSON.stringify([...new Set([...held, MANAGE_SCOPE])]), id);
+    }
+    this.db.pragma(`user_version = ${FORMAT}`);
   }
 
   // --- vaults ---------------------------------------------------------------
 
   /** Deletes a vault and everything stored for it: blobs, key wraps, tokens,
       grants, approver keys, and push targets with their queued events. The
-      audit trail keeps its rows (ids and counts only) plus one for the
+      audit trail keeps its rows, without the names in them, plus one for the
       deletion. Returns false if there was no such vault. */
   deleteVault(vaultId: string, actor: string): boolean {
     const existed = this.db.transaction(() => this.eraseVault(vaultId, actor))();
@@ -225,6 +265,14 @@ export class RelayDb {
       if (this.hasTable(table)) this.db.prepare(`DELETE FROM ${table} WHERE vault_id = ?`).run(vaultId);
     }
     this.db.prepare("DELETE FROM vaults WHERE id = ?").run(vaultId);
+    // Threads, and tokens that people named. A grant is an actor under the name of its thread.
+    this.db
+      .prepare(
+        `UPDATE audit SET detail = json_remove(detail, '$.thread', '$.name', '$.session'),
+           actor = CASE WHEN actor LIKE 'grant:%' THEN 'grant' WHEN actor IN ('cli', 'push', 'invite', 'registration') OR actor LIKE 'org:%' THEN actor ELSE 'token' END
+         WHERE vault_id = ?`
+      )
+      .run(vaultId);
     this.audit({ vaultId, actor, action: "vault.delete" });
     return true;
   }
@@ -416,6 +464,7 @@ export class RelayDb {
         | undefined;
       if (expected !== undefined && (existing?.version ?? null) !== expected) return "conflict";
       if (existing && existing.version >= meta.version) return "stale";
+      this.assertRoom(vaultId, id, data.length);
       this.db
         .prepare(
           `INSERT INTO blobs (vault_id, id, version, deleted, data, updated_at) VALUES (?, ?, ?, ?, ?, ?)
@@ -425,6 +474,35 @@ export class RelayDb {
         .run(vaultId, id, meta.version, meta.deleted ? 1 : 0, Buffer.from(data), Date.now());
       return "stored";
     }).immediate();
+  }
+
+  /** One vault must not fill the disk for all others. What makes it smaller always goes through. */
+  private assertRoom(vaultId: string, id: string, bytes: number): void {
+    if (this.maxVaultBytes === 0) return;
+    const { size } = this.db.prepare("SELECT LENGTH(data) AS size FROM blobs WHERE vault_id = ? AND id = ?").get(vaultId, id) as { size: number } | undefined ?? { size: -RECORD_BYTES };
+    if (bytes <= size) return;
+    const { total } = this.db.prepare("SELECT COALESCE(SUM(LENGTH(data) + ?), 0) AS total FROM blobs WHERE vault_id = ?").get(RECORD_BYTES, vaultId) as { total: number };
+    if (total + bytes - size > this.maxVaultBytes) throw new VaultFull(this.maxVaultBytes);
+  }
+
+  /** Stores what a handoff grant saved, and remembers that it was this one. */
+  putGuestSave(vaultId: string, meta: SyncBlobMeta, data: Uint8Array, expected: number | null, tokenId: string): BlobPutResult {
+    return this.db.transaction((): BlobPutResult => {
+      const result = this.putBlobIf(vaultId, meta.id, meta, data, expected);
+      if (result === "stored") {
+        this.db
+          .prepare("INSERT OR REPLACE INTO guest_saves (vault_id, blob_id, token_id, version) VALUES (?, ?, ?, ?)")
+          .run(vaultId, meta.id, tokenId, meta.version);
+      }
+      return result;
+    }).immediate();
+  }
+
+  /** Whether a stored record is still as this grant saved it. */
+  isGuestSave(vaultId: string, blobId: string, tokenId: string, version: number): boolean {
+    return (
+      this.db.prepare("SELECT 1 FROM guest_saves WHERE vault_id = ? AND blob_id = ? AND token_id = ? AND version = ?").get(vaultId, blobId, tokenId, version) !== undefined
+    );
   }
 
   /** Stores a record that came from another hub and remembers which vault there

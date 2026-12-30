@@ -2,7 +2,7 @@ import { closeSync, lstatSync, mkdtempSync, openSync, readFileSync, readdirSync,
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createVault, loadVaultConfig, saveVaultConfig, type VaultConfig } from "../src/sync/vault.js";
+import { createVault, isReadableOnTheWay, loadVaultConfig, saveVaultConfig, type VaultConfig } from "../src/sync/vault.js";
 
 /** Who may read each file, looked at the moment it was written. */
 const modes = vi.hoisted((): number[] => []);
@@ -60,6 +60,11 @@ describe.skipIf(process.platform === "win32")("the file with the vault token", (
   });
 });
 
+it("knows which relays the token would travel to in the open", () => {
+  for (const url of ["http://relay.example", "http://192.168.1.5:5959", "http://127.evil.example"]) expect([url, isReadableOnTheWay(url)]).toEqual([url, true]);
+  for (const url of ["https://relay.example", "http://127.0.0.1:5959", "http://localhost:5959", "http://[::1]:5959", "nonsense"]) expect([url, isReadableOnTheWay(url)]).toEqual([url, false]);
+});
+
 describe("what is kept of a vault that is not finished", () => {
   const INVITE = "ctxi_one-time-code";
   const PASSPHRASE = "a-long-test-passphrase";
@@ -101,6 +106,7 @@ describe("what is kept of a vault that is not finished", () => {
     expect(bodies[1]!.request_id).toBe(bodies[0]!.request_id);
     expect(readdirSync(path.dirname(file))).toEqual(["vault.json"]);
 
+    rmSync(file);
     await create(true);
     expect(bodies[2]!.request_id).not.toBe(bodies[0]!.request_id);
   });
@@ -133,6 +139,7 @@ describe("what is kept of a vault that is not finished", () => {
     await expect(create(false)).rejects.toThrow();
     for (const damaged of ["", "null", '{"requestId":7}']) {
       writeFileSync(note, damaged);
+      rmSync(file, { force: true });
       await create(true);
       expect(bodies.at(-1)!.request_id).toMatch(/^[\w-]{32,}$/);
     }

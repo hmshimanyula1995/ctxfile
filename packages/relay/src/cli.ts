@@ -6,7 +6,7 @@ import { createRelayContext, startRelay, type RelayContext } from "./http.js";
 import { newMasterKey } from "./keyring.js";
 import { keyringStatus, retireKeyFile, rewrapAll } from "./keyring-admin.js";
 import { relayGateStats } from "./stats.js";
-import { DEVICE_SCOPES, type VaultRow } from "./store.js";
+import { APP_SCOPES, DEVICE_SCOPES, MANAGE_SCOPE, type VaultRow } from "./store.js";
 import { VERSION } from "./version.js";
 
 const USAGE = `ctxfile-relay v${VERSION} — the ctxfile relay / self-hosted hub
@@ -23,7 +23,9 @@ Usage: ctxfile-relay start [options]          Run the relay (default command)
        ctxfile-relay keyring rewrap           Move every wrap onto the current master key
        ctxfile-relay keyring retire-file      Delete relay-master.key once nothing depends on it
        ctxfile-relay tokens list [--vault <id>]
-       ctxfile-relay tokens create --vault <id> --name <n> [--scopes s1,s2]
+       ctxfile-relay tokens create --vault <id> --name <n> --for app|device [--scopes s1,s2]
+                                              "app" is for chat apps and other MCP clients; "device" for
+                                              ctxfile on a computer of yours, and may also delete the vault
        ctxfile-relay tokens revoke --id <token-id>
        ctxfile-relay grants issue --vault <id> --thread <t> [--days 7] [--permission read|read+ingest]
        ctxfile-relay org show
@@ -82,6 +84,23 @@ function overridesFrom(flags: Flags): RelayConfigOverrides {
     orgId: flags.org,
     registration: flags.registration === "closed" ? "closed" : flags.registration === "open" ? "open" : undefined,
   };
+}
+
+/** What a new token may do. Its purpose has to be said: one for a chat app must not be able to delete the vault. */
+function scopesFrom(flags: Flags): string[] {
+  if (flags.for !== undefined && flags.for !== "app" && flags.for !== "device") throw new Error("--for is app or device");
+  if (flags.for === "device") {
+    if (flags.scopes !== undefined) throw new Error("a device's token has every scope; leave out --scopes");
+    return [...DEVICE_SCOPES];
+  }
+  if (flags.scopes === undefined) {
+    if (flags.for === undefined) throw new Error("say what the token is for: --for app (a chat app or another MCP client) or --for device (ctxfile on a computer of yours)");
+    return [...APP_SCOPES];
+  }
+  const scopes = flags.scopes.split(",").map((scope) => scope.trim());
+  const unknown = scopes.find((scope) => !APP_SCOPES.some((known) => known === scope));
+  if (unknown !== undefined) throw new Error(`unknown scope "${unknown}"; use ${APP_SCOPES.join(", ")}`);
+  return scopes;
 }
 
 /** The vault a command names. A running relay does not see what is written to another data folder. */
@@ -174,6 +193,8 @@ async function main(): Promise<void> {
       for (const t of ctx.db.listTokens(flags.vault)) {
         process.stdout.write(
           `${t.id}  vault=${t.vault_id}  "${t.name}"  ${t.kind}${t.grant_thread ? ` thread="${t.grant_thread}" ${t.grant_permission}` : ""}  ${
+            t.kind === "vault" ? ((JSON.parse(t.scopes) as string[]).includes(MANAGE_SCOPE) ? "device  " : "app  ") : ""
+          }${
             t.revoked_at ? "REVOKED" : t.expires_at && Date.now() > t.expires_at ? "EXPIRED" : "active"
           }\n`
         );
@@ -182,12 +203,13 @@ async function main(): Promise<void> {
     }
     if (command === "tokens" && sub === "create") {
       if (!flags.vault || !flags.name) throw new Error("tokens create requires --vault and --name");
-      const scopes = (flags.scopes ?? DEVICE_SCOPES.join(",")).split(",").map((s) => s.trim());
+      const scopes = scopesFrom(flags);
       const vault = vaultHere(ctx, flags.vault);
       const token = ctx.db.createToken(vault.id, flags.name, scopes);
       ctx.db.audit({ vaultId: vault.id, actor: "cli", action: "token.create", detail: { name: flags.name, scopes } });
       process.stdout.write(`${token}\n`);
       console.error("ctxfile-relay: token printed once above; store it in a password manager");
+      if (scopes.includes(MANAGE_SCOPE)) console.error("  It opens the whole vault and can delete it, so keep it to your own computers. A chat app gets one made with --for app.");
       return;
     }
     if (command === "tokens" && sub === "revoke") {

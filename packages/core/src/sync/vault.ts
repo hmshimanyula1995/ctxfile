@@ -17,6 +17,8 @@ import {
 import { HttpRelayStore } from "./http-relay.js";
 import { refusalOf } from "./refusal.js";
 import type { IngestStore } from "../storage/ingest-store.js";
+import { singleLine } from "../tasks.js";
+import { UserError } from "../user-error.js";
 
 /**
  * The vault client (M2/M3 seam): create or join a vault on a relay, unlock it
@@ -52,7 +54,7 @@ export interface VaultMeta {
 
 const LIMITED_TOKEN =
   "this token was made for limited use, and only a token with full access can open the vault; " +
-  "the relay's operator makes one with 'ctxfile-relay tokens create' without --scopes";
+  "the relay's operator makes one with 'ctxfile-relay tokens create --for device'";
 
 /** Minimum vault passphrase length. Raised past a throwaway value because the
     KDF salt and parameters are stored as vault metadata: a weak passphrase is
@@ -85,6 +87,24 @@ export function saveVaultConfig(config: VaultConfig, configPath = DEFAULT_VAULT_
   // The token opens the vault: nobody else may read it, not even before the
   // file is in place. A link stays, and what it points to is replaced.
   writePrivately(existsSync(configPath) ? realpathSync(configPath) : configPath, config);
+}
+
+/** That file holds the only token this computer has for its vault, and nobody can show it again. */
+function assertNotAnother(configPath: string, vaultId?: string): void {
+  if (!existsSync(configPath)) return;
+  const known = loadVaultConfig(configPath);
+  if (known && known.vaultId === vaultId) return;
+  throw new UserError(
+    `this computer already has ${known ? `the vault "${singleLine(known.name)}" at ${singleLine(known.relayUrl)}` : "a vault"}, and only ${configPath} holds its token. ` +
+      "Move that file to a safe place first, then run this again. Moved back, it opens the old vault"
+  );
+}
+
+/** Whether what is sent there can be read on the way: plain http to another computer. */
+export function isReadableOnTheWay(relayUrl: string): boolean {
+  if (!URL.canParse(relayUrl)) return false;
+  const { protocol, hostname } = new URL(relayUrl);
+  return protocol === "http:" && !(hostname === "localhost" || hostname === "[::1]" || /^127(\.\d+){3}$/.test(hostname));
 }
 
 function writePrivately(target: string, content: object): void {
@@ -189,6 +209,7 @@ export interface CreateVaultOptions {
     next one: the relay then puts a new vault in place of the one nobody used. */
 export async function createVault(options: CreateVaultOptions): Promise<{ config: VaultConfig; recoveryCode: string }> {
   assertPassphraseStrength(options.passphrase);
+  assertNotAnother(options.configPath ?? DEFAULT_VAULT_CONFIG_PATH);
   if (!options.invite) return requestVault(options);
   return asOneRequest(options.configPath ?? DEFAULT_VAULT_CONFIG_PATH, options.relayUrl, (requestId) => requestVault(options, requestId));
 }
@@ -253,6 +274,7 @@ export interface JoinVaultOptions {
 export async function joinVault(options: JoinVaultOptions): Promise<VaultConfig> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const meta = await fetchVaultMeta(fetchImpl, options.relayUrl, options.token);
+  assertNotAnother(options.configPath ?? DEFAULT_VAULT_CONFIG_PATH, meta.vault_id);
   // Unwrapping proves the passphrase before we persist anything.
   await unlockWithMeta(meta, options.passphrase);
   const config: VaultConfig = {
@@ -284,6 +306,7 @@ export async function recoverVault(options: RecoverVaultOptions): Promise<{ conf
   assertPassphraseStrength(options.newPassphrase);
   const fetchImpl = options.fetchImpl ?? fetch;
   const meta = await fetchVaultMeta(fetchImpl, options.relayUrl, options.token);
+  assertNotAnother(options.configPath ?? DEFAULT_VAULT_CONFIG_PATH, meta.vault_id);
   if (!meta.wrapped_recovery_b64) throw new Error(LIMITED_TOKEN);
   const salt = await fromBase64(meta.salt_b64);
   const kdf: KdfParams | undefined = meta.kdf ? { opsLimit: meta.kdf.ops_limit, memLimit: meta.kdf.mem_limit } : undefined;

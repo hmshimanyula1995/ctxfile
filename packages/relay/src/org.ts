@@ -1,4 +1,4 @@
-import { createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify, type KeyObject } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify, type KeyObject } from "node:crypto";
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { canonicalJson as jcs } from "ctxfile";
@@ -71,15 +71,19 @@ export function verifyGrantSig(publicKeyPem: string, doc: FederationGrantDoc, si
   }
 }
 
-/** Signature a requesting hub makes over a grant id, proving it holds the
-    audience org's key when redeeming. */
-export function signRedemption(identity: OrgIdentity, gid: string): string {
-  return sign(null, Buffer.from(`redeem:${gid}`), identity.privateKey).toString("base64");
+/** What a requesting hub signs to prove that it holds the audience org's key.
+    It covers the whole grant, address and issuer included: over the grant's id
+    alone, a hub could make up a grant with somebody else's id and use the
+    signature it gets for that on the real one. */
+const redemptionOf = (grantB64: string): Buffer => Buffer.from(`redeem-grant:${createHash("sha256").update(grantB64).digest("hex")}`);
+
+export function signRedemption(identity: OrgIdentity, grantB64: string): string {
+  return sign(null, redemptionOf(grantB64), identity.privateKey).toString("base64");
 }
 
-export function verifyRedemption(publicKeyPem: string, gid: string, sigB64: string): boolean {
+export function verifyRedemption(publicKeyPem: string, grantB64: string, sigB64: string): boolean {
   try {
-    return verify(null, Buffer.from(`redeem:${gid}`), createPublicKey(publicKeyPem), Buffer.from(sigB64, "base64"));
+    return verify(null, redemptionOf(grantB64), createPublicKey(publicKeyPem), Buffer.from(sigB64, "base64"));
   } catch {
     return false;
   }

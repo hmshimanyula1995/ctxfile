@@ -466,7 +466,9 @@ to see it, then ask the user before starting.`}</pre>
           never synced). Every reader checks the signature: an approval that does not verify against this
           device&apos;s key or a key enrolled with your vault reads as not approved, wherever it came from. With
           Sync, each device enrolls its public key on <code>ctxfile sync</code>, and the relay only wakes an
-          agent for a task whose approval verifies against an enrolled key.
+          agent for a task whose approval verifies against an enrolled key. The relay keeps that list of keys. So
+          somebody who took over the relay of a Standard vault, where it can also read and write tasks, could
+          make a task look approved. With a Strict vault they couldn&apos;t.
         </li>
         <li>
           <strong>Approvals need a person, with one honest limit.</strong> The CLI asks for a yes on an

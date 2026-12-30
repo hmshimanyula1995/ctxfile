@@ -59,7 +59,7 @@ describe("the operator's commands", () => {
 
   it.each([
     ["grants issue", (id: string, dir: string) => operator("grants", "issue", "--vault", id, "--thread", "Launch", "--data-dir", dir)],
-    ["tokens create", (id: string, dir: string) => operator("tokens", "create", "--vault", id, "--name", "tablet", "--data-dir", dir)],
+    ["tokens create", (id: string, dir: string) => operator("tokens", "create", "--vault", id, "--name", "tablet", "--for", "app", "--data-dir", dir)],
     ["federation issue", (id: string, dir: string) => operator("federation", "issue", "--vault", id, "--thread", "Launch", "--audience", "org-partner", "--url", "https://hub.example", "--data-dir", dir)],
   ])("refuse '%s' for a vault that is not in this data folder, and say which folder that is", async (_name, run) => {
     const other = dirs[1] as string;
@@ -84,7 +84,7 @@ describe("the operator's commands", () => {
     }
     expect(ctx.db.listTokens(strict.vaultId).filter((t) => t.kind === "grant")).toEqual([]);
     // A second device of a Strict vault still gets its token.
-    const device = await operator("tokens", "create", "--vault", strict.vaultId, "--name", "tablet", ...here());
+    const device = await operator("tokens", "create", "--vault", strict.vaultId, "--name", "tablet", "--for", "device", ...here());
     expect(ctx.db.resolveToken(device.out.trim())).toMatchObject({ name: "tablet" });
   });
 

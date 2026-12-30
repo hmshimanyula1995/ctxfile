@@ -68,8 +68,10 @@ export default function SyncDocs() {
                 your passphrase via Argon2id). Storage holds ciphertext only. For a request from an authorized
                 client, a worker decrypts in memory, answers over TLS, and discards; plaintext is never
                 persisted or logged. The vault&apos;s data key is stored only wrapped (AES-256-GCM) under the
-                relay&apos;s master key, and on the hosted relay that master key is a platform secret: it is
-                never on the data volume or in its snapshots, so a copy of the disk holds nothing it can open.
+                relay&apos;s master key. When that key is a platform secret, as set up for Fly, it is never on the
+                data volume or in its snapshots, and a copy of the disk opens no vault. Some things are in plain
+                text there: the names of vaults and tokens, the threads you shared or that chat apps used, and
+                when.
               </td>
               <td>
                 Encrypted at rest and in transit, zero plaintext persistence. <strong>Not zero-knowledge</strong>;
@@ -106,16 +108,36 @@ export default function SyncDocs() {
         recovery is passphrase plus a printed recovery code; a Strict vault cannot be reset by us.{" "}
         <code>ctxfile vault delete</code> (on a terminal, after you type the vault&apos;s name) removes the vault
         from the relay for every device: its ciphertext, key wraps, tokens, grants, and push targets, overwritten
-        in the database rather than just unlinked. Backups the hosting platform took earlier still hold the
+        in the database rather than just unlinked. The audit trail keeps what happened and when, without names. Backups the hosting platform took earlier still hold the
         ciphertext until they expire (days, not months), and without the vault&apos;s keys it stays unreadable.
       </p>
 
       <h2>Auth and tokens</h2>
       <p>
-        Today, and on the local HTTP door, the relay authenticates each client with a bearer token scoped to{" "}
-        <code>read:context write:sessions</code> (plus <code>read:tasks write:tasks</code> for the task tools)
-        for one vault, revocable and visible in the append-only audit view. Some hosted clients require OAuth and cannot use a bearer token alone. Choose the narrowest scope that works.
-        see <Link href="/docs/mcp">MCP surface</Link>.
+        The relay knows each client by a bearer token for one vault. There are two kinds, both made on the
+        relay&apos;s computer and shown once:
+      </p>
+      <pre>{`ctxfile-relay tokens create --vault <id> --name chatgpt --for app --data-dir ~/ctxfile-relay
+ctxfile-relay tokens create --vault <id> --name laptop --for device --data-dir ~/ctxfile-relay
+ctxfile-relay tokens list --data-dir ~/ctxfile-relay
+ctxfile-relay tokens revoke --id <token-id> --data-dir ~/ctxfile-relay`}</pre>
+      <ul>
+        <li>
+          <strong>For an app</strong>, such as a chat app: it reads and saves through <code>/mcp</code> and can do
+          nothing else to the vault. <code>--scopes</code> narrows it further, for example to{" "}
+          <code>read:context</code>. See <Link href="/docs/mcp">MCP surface</Link>.
+        </li>
+        <li>
+          <strong>For a device</strong>, your own computer with ctxfile: it can also open the vault with your
+          passphrase, share threads, and delete the vault. The token in <code>~/.ctxfile/vault.json</code> is one
+          of these. Never give it to an app.
+        </li>
+      </ul>
+      <p>
+        Relays up to 0.6 made no difference, so every older token that can read and write counts as a
+        device&apos;s. If you gave one to a chat app, make a new one for the app and revoke the old one. When that
+        was the token in your <code>vault.json</code>, make one for the device first and run{" "}
+        <code>ctxfile vault join</code> with it. Some hosted clients require OAuth and cannot use a bearer token.
       </p>
 
       <h2>The local HTTP door</h2>
@@ -150,15 +172,21 @@ ctxfile vault create --relay http://127.0.0.1:5959 --name me --mode standard
 ctxfile sync
 
 # 3. Point any MCP client on this computer at the vault (this is what a chat
-#    app does, through the https address from step 4)
+#    app does, through the https address from step 4). Give each a token of its
+#    own; "vaults" lists the id
+ctxfile-relay vaults --data-dir ~/ctxfile-relay
+ctxfile-relay tokens create --vault <id> --name my-client --for app --data-dir ~/ctxfile-relay
 #    URL:    http://127.0.0.1:5959/mcp
-#    Header: Authorization: Bearer <token from ~/.ctxfile/vault.json>
+#    Header: Authorization: Bearer <that token>
 
-# 4. A second machine joins with the token + passphrase, then syncs. The relay
-#    from step 1 answers only on its own computer, and the token opens the whole
-#    vault, so never send it over plain http: first put an https reverse proxy
-#    (Caddy, nginx) or a private tunnel in front of port 5959, and use its address
-ctxfile vault join --relay https://relay.example.com --token <vault-token>
+# 4. A second machine joins with a token for a device + the passphrase, then
+#    syncs. The relay from step 1 answers only on its own computer, and the token
+#    opens the whole vault, so never send it over plain http: first put an https
+#    reverse proxy (Caddy, nginx) or a private tunnel in front of port 5959, and
+#    use its address. A computer has one vault: ctxfile won't replace the token
+#    of another one, since nobody could show it again
+ctxfile-relay tokens create --vault <id> --name laptop --for device --data-dir ~/ctxfile-relay
+ctxfile vault join --relay https://relay.example.com --token <that token>
 ctxfile sync
 
 # 5. Lost the passphrase? Reset it with the printed recovery code (needs a
@@ -179,6 +207,10 @@ ctxfile-relay keyring status --data-dir ~/ctxfile-relay   # which key each store
         <code>fetch</code>); Strict mode makes step 3 refuse by design while step 4 keeps working. Handoff grants (<code>ctxfile-relay grants issue</code>), org-to-org federation
         (<code>ctxfile-relay federation issue/redeem</code>), and the append-only audit trail
         (<code>ctxfile-relay audit tail|export</code>) are documented in the relay package README.
+      </p>
+      <p>
+        One vault may store 512 MB, so that none fills the disk for the others. Set{" "}
+        <code>CTXFILE_RELAY_MAX_VAULT_MB</code> on the relay to change that; <code>0</code> means no limit.
       </p>
 
       <h2 id="tasks">Tasks through the vault</h2>

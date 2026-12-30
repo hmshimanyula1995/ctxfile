@@ -339,6 +339,10 @@ describe("push retries, forged approvals, and stale events", () => {
     clock += 61_000;
     expect(await push.tick()).toBe(1);
     expect(push.outbox(vault.id)[0]?.status).toBe("delivered");
+    // What was sent is forgotten after a while, when something else is.
+    clock += 91 * 24 * 60 * 60_000;
+    await push.onTask(vault, approvedTask(key));
+    expect(push.outbox(vault.id).map((event) => event.event_id)).not.toContain(row?.event_id);
   });
 
   it("ignores approvals signed by a key the vault never enrolled", async () => {

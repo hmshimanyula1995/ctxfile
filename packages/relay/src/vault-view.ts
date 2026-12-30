@@ -40,6 +40,7 @@ export function unwrapDataKey(keyring: KeyProvider, vault: VaultRow): Uint8Array
 
 export async function loadVaultPayloads(db: RelayDb, dataKey: Uint8Array, vault: VaultRow): Promise<SyncPayload[]> {
   const payloads: SyncPayload[] = [];
+  const unreadable = new Set<string>();
   for (const meta of db.listBlobs(vault.id)) {
     const blob = db.getBlob(vault.id, meta.id);
     if (!blob) continue;
@@ -49,11 +50,28 @@ export async function loadVaultPayloads(db: RelayDb, dataKey: Uint8Array, vault:
       const plaintext = await decryptBlob(dataKey, blob.data, meta.id);
       const payload = parseSyncPayload(plaintext);
       if (payload) payloads.push(payload);
+      else unreadable.add(meta.id);
     } catch {
+      unreadable.add(meta.id);
       console.error(`ctxfile-relay: skipping undecryptable blob ${meta.id} in vault ${vault.id}`);
     }
   }
-  return payloads;
+  return unreadable.size === 0 ? payloads : [...payloads, ...(await threadsThatMayBePrivate(payloads, unreadable, dataKey))];
+}
+
+/** Only a thread's own record says that it is private. When that one can't be read, the thread counts as private. */
+async function threadsThatMayBePrivate(payloads: SyncPayload[], unreadable: ReadonlySet<string>, dataKey: Uint8Array): Promise<ThreadSyncPayload[]> {
+  const titles = new Map<string, string>();
+  for (const payload of payloads) {
+    const title = payload.kind === "session" ? payload.thread_title : payload.kind === "task" || payload.kind === "task_freeze" ? payload.thread : null;
+    if (title) titles.set(title.toLowerCase(), title);
+  }
+  const threads: ThreadSyncPayload[] = [];
+  for (const [folded, title] of titles) {
+    if (!unreadable.has(await deriveBlobId(dataKey, `thread:${folded}`))) continue;
+    threads.push({ kind: "thread", title, status: "active", tags: [], created_at: 0, last_active: 0, deleted: false, private: true });
+  }
+  return threads;
 }
 
 /**
@@ -140,8 +158,9 @@ export interface WriteSessionInput {
   trigger?: "auto" | "manual";
   /** Opt-in full conversation text; never rendered into digests. */
   transcript?: string | null;
-  /** Set for a handoff grant, which may touch only what is in `thread_title`. */
-  threadOnly?: boolean;
+  /** Set for a handoff grant, to its token's id. It may change only what it
+      saved itself, and that in `thread_title`. */
+  guest?: string;
 }
 
 export interface WrittenSession {
@@ -214,9 +233,12 @@ export async function readSession({ db, vault, dataKey }: OpenVault, blobId: str
 
 /** Whether a save may become the next revision of a stored session: only within
     one thread. A save that names no thread stays in the session's own, and a
-    session without a thread can be given one. */
-function mayRevise({ payload }: StoredSession, thread: string | null, threadOnly: boolean): boolean {
-  if (threadOnly) return thread !== null && payload !== null && !payload.deleted && inThread(payload.thread_title, thread);
+    session without a thread can be given one. A guest adds to a thread, and
+    what others wrote there stays as it is. */
+function mayRevise({ db, vault }: OpenVault, blobId: string, { payload, version }: StoredSession, thread: string | null, guest: string | undefined): boolean {
+  if (guest !== undefined) {
+    return thread !== null && payload !== null && !payload.deleted && inThread(payload.thread_title, thread) && db.isGuestSave(vault.id, blobId, guest, version);
+  }
   // Nothing can be lost of a blob that nobody can read.
   if (payload === null) return true;
   return payload.thread_title === null || thread === null || inThread(payload.thread_title, thread);
@@ -232,9 +254,10 @@ async function ownSessionId(dataKey: Uint8Array, sessionId: string, owner: strin
 /** Where a save goes. An id that names a session of another thread is not
     reused: the save becomes a session of its own. A grant is treated like that
     for an id nobody uses as well, or the answer would tell it which ids exist
-    elsewhere in the vault. */
+    in the vault. */
 async function placeSession(open: OpenVault, input: WriteSessionInput, thread: string | null, now: number): Promise<SessionPlace> {
-  const threadOnly = input.threadOnly === true;
+  const { guest } = input;
+  const owner = guest === undefined ? "session-in-thread" : `guest:${guest}`;
   let sessionId = input.session_id ?? `relay-${now.toString(36)}-${randomBytes(4).toString("hex")}`;
   let idTakenBy: string | null = null;
   // Ends at the first free id: every round tries one that was not tried before.
@@ -242,9 +265,9 @@ async function placeSession(open: OpenVault, input: WriteSessionInput, thread: s
     const asChosen = sessionId === input.session_id;
     const blobId = await deriveBlobId(open.dataKey, `session:${input.harness}:${sessionId}`);
     const stored = await readSession(open, blobId);
-    if (stored ? mayRevise(stored, thread, threadOnly) : !(threadOnly && asChosen)) return { sessionId, blobId, stored, idTakenBy };
-    if (asChosen && !threadOnly && !stored?.payload?.deleted) idTakenBy = stored?.payload?.thread_title ?? null;
-    sessionId = await ownSessionId(open.dataKey, sessionId, `session-in-thread:${(thread ?? "").toLowerCase()}`);
+    if (stored ? mayRevise(open, blobId, stored, thread, guest) : !(guest !== undefined && asChosen)) return { sessionId, blobId, stored, idTakenBy };
+    if (asChosen && guest === undefined && !stored?.payload?.deleted) idTakenBy = stored?.payload?.thread_title ?? null;
+    sessionId = await ownSessionId(open.dataKey, sessionId, `${owner}:${(thread ?? "").toLowerCase()}`);
   }
 }
 
@@ -288,7 +311,9 @@ async function tryWriteSession(open: OpenVault, input: WriteSessionInput, now: n
     deleted: false,
   };
   const data = await encryptBlob(dataKey, textEncoder.encode(JSON.stringify(payload)), blobId);
-  const result = db.putBlobIf(vault.id, blobId, { id: blobId, version: updatedAt, deleted: false }, data, stored?.version ?? null);
+  const meta = { id: blobId, version: updatedAt, deleted: false };
+  const expected = stored?.version ?? null;
+  const result = input.guest === undefined ? db.putBlobIf(vault.id, blobId, meta, data, expected) : db.putGuestSave(vault.id, meta, data, expected, input.guest);
   return result === "stored" ? { sessionId, revision: payload.revision, threadTitle, idTakenBy } : null;
 }
 
@@ -437,7 +462,7 @@ export async function taskBlobId(dataKey: Uint8Array, taskId: string): Promise<s
   return deriveBlobId(dataKey, `task:${taskId}`);
 }
 
-/** Whether the vault's devices made a thread private, straight from its record. */
+/** Whether the vault's devices made a thread private, straight from its record. One that can't be read may say so. */
 export async function isThreadPrivate(db: RelayDb, keyring: KeyProvider, vault: VaultRow, title: string): Promise<boolean> {
   const dataKey = unwrapDataKey(keyring, vault);
   const blobId = await deriveBlobId(dataKey, `thread:${title.toLowerCase()}`);
@@ -445,9 +470,9 @@ export async function isThreadPrivate(db: RelayDb, keyring: KeyProvider, vault: 
   if (!blob) return false;
   try {
     const record = parseSyncPayload(await decryptBlob(dataKey, blob.data, blobId));
-    return record?.kind === "thread" && record.private === true;
+    return record?.kind !== "thread" || record.private === true;
   } catch {
-    return false; // Not readable, as for every other reader of the vault.
+    return true;
   }
 }
 

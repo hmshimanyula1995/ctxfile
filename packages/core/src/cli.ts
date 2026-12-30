@@ -26,6 +26,7 @@ import {
   enrollApprovalKey,
   fetchApproverKeyIds,
   fetchVaultMeta,
+  isReadableOnTheWay,
   joinVault,
   loadVaultConfig,
   openVaultSync,
@@ -511,6 +512,11 @@ async function requireRecoveryCode(): Promise<string> {
   throw new Error("set CTXFILE_VAULT_RECOVERY_CODE (or run interactively) to provide the recovery code");
 }
 
+function warnIfReadable(relayUrl: string): void {
+  if (!isReadableOnTheWay(relayUrl)) return;
+  console.error("ctxfile: warning: this address starts with http://, so whoever is on the way there can read the token, which opens the vault. Use https, or a private tunnel.");
+}
+
 /** The Sync vault client: create/join a vault on a relay, then `ctxfile sync`
     moves this project's sessions and threads through it, encrypted before
     upload. */
@@ -520,6 +526,7 @@ async function runVault(argv: string[]): Promise<void> {
   if (sub === "create") {
     if (!args.relay || !args.name) throw new Error("vault create requires --relay <url> and --name <name>");
     const passphrase = requireVaultPassphrase();
+    warnIfReadable(args.relay);
     const { config, recoveryCode } = await createVault({
       relayUrl: args.relay,
       name: args.name,
@@ -529,7 +536,11 @@ async function runVault(argv: string[]): Promise<void> {
     });
     console.error(`ctxfile: vault "${config.name}" created (${config.mode}) at ${config.relayUrl}`);
     console.error(`  config: ${DEFAULT_VAULT_CONFIG_PATH} (mode 600; the token inside is a secret)`);
-    console.error(`  MCP connector for chat apps: ${config.relayUrl.replace(/\/+$/, "")}/mcp (bearer: the vault token)`);
+    if (config.mode === "standard") {
+      console.error(`  chat apps connect to ${config.relayUrl.replace(/\/+$/, "")}/mcp with a token of their own, which the relay's operator makes:`);
+      console.error(`    ctxfile-relay tokens create --vault ${config.vaultId} --name <app> --for app`);
+      console.error("  Never give an app the token in that file: it can also delete the vault.");
+    }
     console.error("");
     console.error("  RECOVERY CODE (shown once, write it down; a lost passphrase without it");
     console.error("  cannot be reset, and we mean that):");
@@ -541,6 +552,7 @@ async function runVault(argv: string[]): Promise<void> {
   if (sub === "join") {
     if (!args.relay || !args.token) throw new Error("vault join requires --relay <url> and --token <vault-token>");
     const passphrase = requireVaultPassphrase();
+    warnIfReadable(args.relay);
     const config = await joinVault({ relayUrl: args.relay, token: args.token, passphrase });
     console.error(`ctxfile: joined vault "${config.name}" (${config.mode}); config at ${DEFAULT_VAULT_CONFIG_PATH}`);
     console.error("  Next: ctxfile sync");

@@ -1,0 +1,175 @@
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createVault, deriveBlobId, encryptBlob, ingestInputSchema, IngestStore, openVaultSync, type VaultConfig } from "ctxfile";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { loadRelayConfig } from "../src/config.js";
+import { createRelayContext, startRelay, type RelayContext, type RunningRelay } from "../src/http.js";
+import { APP_SCOPES, DEVICE_SCOPES, RelayDb } from "../src/store.js";
+import { isThreadPrivate, loadView, unwrapDataKey } from "../src/vault-view.js";
+import { operator } from "./support/operator.js";
+
+/** What a token may do with a vault, and how much a vault may take. */
+
+const PASSPHRASE = "a-long-test-passphrase";
+const ID = "0".repeat(32);
+let dir: string;
+let ctx: RelayContext;
+let relay: RunningRelay;
+let vault: VaultConfig;
+
+beforeEach(async () => {
+  dir = mkdtempSync(path.join(os.tmpdir(), "cb-rights-"));
+  ctx = createRelayContext(loadRelayConfig({ dataDir: dir, port: 0, registration: "open", maxVaultBytes: 100_000 }, {}));
+  relay = await startRelay(ctx);
+  vault = (
+    await createVault({ relayUrl: relay.publicUrl, name: "mine", mode: "standard", passphrase: PASSPHRASE, kdf: { opsLimit: 1, memLimit: 8192 }, configPath: path.join(dir, "vault.json") })
+  ).config;
+});
+afterEach(async () => {
+  await relay.close();
+  ctx.db.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const ask = (token: string, method: string, route: string, body?: unknown, headers: Record<string, string> = {}) =>
+  fetch(`${relay.publicUrl}${route}`, { method, headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
+const data = (bytes: number) => Buffer.alloc(bytes).toString("base64");
+const put = (id: string, version: unknown, bytes: number) => ask(vault.token, "PUT", `/v1/blobs/${id}`, { version, data_b64: data(bytes) });
+
+describe("a token made for a chat app", () => {
+  it("reads and saves, and can't take the vault away from its owner", async () => {
+    const made = await operator("tokens", "create", "--vault", vault.vaultId, "--name", "chat", "--for", "app", "--data-dir", dir);
+    const token = made.out.trim();
+    expect(JSON.parse(ctx.db.resolveToken(token)!.scopes)).toEqual([...APP_SCOPES]);
+    const initialize = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "chat", version: "1" } } };
+    expect((await ask(token, "POST", "/mcp", initialize, { accept: "application/json, text/event-stream" })).status).toBe(200);
+
+    const before = ctx.db.getVault(vault.vaultId);
+    const wraps = { wrapped_passphrase_b64: "x", wrapped_recovery_b64: "y" };
+    for (const [method, route, body, headers] of [
+      ["DELETE", "/v1/vaults/me", undefined, { "x-ctxfile-confirm-delete": vault.vaultId }],
+      ["POST", "/v1/vaults/rewrap", wraps],
+      ["POST", "/v1/vaults/enroll-key", { data_key_b64: data(32) }],
+      ["POST", "/v1/vaults/approver-keys", { key_id: "k", public_key_b64: "x" }],
+      ["PUT", `/v1/blobs/${ID}`, { version: 1, data_b64: data(9) }],
+      ["POST", "/v1/grants", { thread: "Launch" }],
+      ["POST", "/v1/push/targets", { kind: "webhook", url: "https://example.com" }],
+    ] as [string, string, unknown, Record<string, string>?][]) {
+      const refused = await ask(token, method, route, body, headers);
+      expect([route, refused.status]).toEqual([route, 403]);
+      expect(await refused.text()).toContain("tokens create --for device");
+    }
+    expect(ctx.db.getVault(vault.vaultId)).toEqual(before);
+    expect(await (await ask(token, "GET", "/v1/vaults/me")).json()).not.toHaveProperty("wrapped_passphrase_b64");
+  });
+
+  it("has to be asked for as one, so that nobody hands out the vault by mistake", async () => {
+    const create = (...more: string[]) => operator("tokens", "create", "--vault", vault.vaultId, "--name", "x", ...more, "--data-dir", dir);
+    for (const [more, told] of [
+      [[], /--for app .* or --for device/],
+      [["--for", "phone"], /--for is app or device/],
+      [["--for", "device", "--scopes", "read:context"], /leave out --scopes/],
+      [["--scopes", "read:context,manage:vault"], /unknown scope "manage:vault"/],
+    ] as [string[], RegExp][]) {
+      const refused = await create(...more);
+      expect(refused).toMatchObject({ out: "", failed: true });
+      expect(refused.told).toMatch(told);
+    }
+    const device = await create("--for", "device");
+    expect(JSON.parse(ctx.db.resolveToken(device.out.trim())!.scopes)).toEqual([...DEVICE_SCOPES]);
+    expect(device.told).toContain("can delete it");
+    expect(JSON.parse(ctx.db.resolveToken((await create("--scopes", "read:context")).out.trim())!.scopes)).toEqual(["read:context"]);
+    expect((await operator("tokens", "list", "--data-dir", dir)).out).toMatch(/vault  device  active[^]*vault  app  active/);
+  });
+
+  it("that is older than this difference goes on as before, once", async () => {
+    const old = path.join(dir, "old");
+    mkdirSync(old);
+    const first = new RelayDb(old);
+    const scopes = [["read:context", "write:sessions"], [...APP_SCOPES], ["read:context"]];
+    const tokens = scopes.map((held, n) => first.createToken("v", `t${n}`, held));
+    const grant = first.createToken("v", "grant:x", ["read:context", "write:sessions"], { kind: "grant" });
+    first.db.pragma("user_version = 0");
+    first.close();
+    const held = (db: RelayDb, token: string) => (JSON.parse(db.resolveToken(token)!.scopes) as string[]).includes("manage:vault");
+    const second = new RelayDb(old);
+    expect([...tokens, grant].map((token) => held(second, token))).toEqual([true, true, false, false]);
+    const app = second.createToken("v", "app", [...APP_SCOPES]);
+    second.close();
+    const third = new RelayDb(old);
+    expect(held(third, app)).toBe(false);
+    third.close();
+  });
+});
+
+describe("a vault", () => {
+  it("doesn't fill the disk for all others, and can always get smaller", async () => {
+    const [a, b] = ["a".repeat(32), "b".repeat(32)];
+    expect((await put(a, 1, 60_000)).status).toBe(200);
+    const full = await put(b, 1, 60_000);
+    expect(full.status).toBe(507);
+    expect(await full.text()).toMatch(/this vault is full.*CTXFILE_RELAY_MAX_VAULT_MB/);
+    expect((await put(a, 2, 90_000)).status).toBe(200);
+    expect((await put(a, 3, 100_001)).status).toBe(507);
+    expect((await put(a, 4, 10)).status).toBe(200);
+    expect((await put(b, 2, 60_000)).status).toBe(200);
+    // Empty records take room too.
+    let status = 200;
+    for (let n = 0; n < 110 && status === 200; n += 1) status = (await put(n.toString(16).padStart(32, "c"), 1, 390)).status;
+    expect(status).toBe(507);
+    expect(loadRelayConfig({ dataDir: dir }, {}).maxVaultBytes).toBe(512 * 1024 * 1024);
+    expect(loadRelayConfig({ dataDir: dir }, { CTXFILE_RELAY_MAX_VAULT_MB: "0" }).maxVaultBytes).toBe(0);
+    expect(() => loadRelayConfig({ dataDir: dir }, { CTXFILE_RELAY_MAX_VAULT_MB: "much" })).toThrow(/number of megabytes/);
+  });
+
+  it("takes no version that nothing could follow", async () => {
+    for (const version of [Number.MAX_SAFE_INTEGER, 1e300, -1, 1.5, "1", null]) expect((await put(ID, version, 9)).status).toBe(400);
+    expect((await put(ID, Date.now() + 86_400_000, 9)).status).toBe(200);
+  });
+
+  it("answers a request with the wrong kinds of values, instead of failing", async () => {
+    const good = { name: "x", mode: "strict", salt_b64: "c2FsdA==", wrapped_passphrase_b64: "x", wrapped_recovery_b64: "y" };
+    for (const wrong of [{ name: 7 }, { salt_b64: {} }, { wrapped_passphrase_b64: ["x"] }, { wrapped_recovery_b64: "y".repeat(5_000) }, { kdf: { ops_limit: "many" } }]) {
+      expect((await fetch(`${relay.publicUrl}/v1/vaults`, { method: "POST", body: JSON.stringify({ ...good, ...wrong }) })).status).toBe(400);
+    }
+    expect((await ask(vault.token, "POST", "/v1/vaults/rewrap", { wrapped_passphrase_b64: 1, wrapped_recovery_b64: {} })).status).toBe(400);
+    expect((await ask(vault.token, "POST", "/v1/vaults/enroll-key", { data_key_b64: 5 })).status).toBe(400);
+  });
+
+  it("counts a thread as private when its record can't be read", async () => {
+    const desk = new IngestStore(path.join(dir, "ingest.db"));
+    const save = (id: string, thread: string) =>
+      desk.ingest("/work/app", ingestInputSchema.parse({ ctxfile_ingest_schema: "2", source: { harness: "cursor" }, session: { session_id: id, summary: `about ${thread}`, thread } }), Date.now(), "save_session");
+    save("a", "Website");
+    save("b", "Launch");
+    await (await openVaultSync(vault, PASSPHRASE, desk, "/work/app")).sync();
+    desk.close();
+    const row = ctx.db.getVault(vault.vaultId)!;
+    const key = unwrapDataKey(ctx.keyring, row);
+    const blobId = await deriveBlobId(key, "thread:launch");
+    const version = ctx.db.getBlobMeta(row.id, blobId)!.version;
+    const seen = async () => (await loadView(ctx.db, ctx.keyring, row)).sessions.map((s) => s.summary).sort();
+    expect(await seen()).toEqual(["about Launch", "about Website"]);
+    // Damaged, and from a version of ctxfile that this relay doesn't know yet.
+    for (const [n, record] of [new Uint8Array(40), await encryptBlob(key, new TextEncoder().encode('{"kind":"thread","shape":"new"}'), blobId)].entries()) {
+      ctx.db.putBlob(row.id, blobId, { id: blobId, version: version + n + 1, deleted: false }, record);
+      expect(await seen()).toEqual(["about Website"]);
+      expect(await isThreadPrivate(ctx.db, ctx.keyring, row, "Launch")).toBe(true);
+    }
+    expect(await isThreadPrivate(ctx.db, ctx.keyring, row, "Website")).toBe(false);
+  });
+
+  it("leaves no names behind when it is deleted", async () => {
+    await ask(vault.token, "POST", "/v1/grants", { thread: "Fire Bob" });
+    ctx.db.audit({ vaultId: vault.vaultId, actor: "grant:Fire Bob", action: "mcp.save_session", detail: { thread: "Fire Bob", session: "bob-1", harness: "cursor" } });
+    ctx.db.audit({ vaultId: vault.vaultId, actor: "Anna's tablet", action: "blob.push", detail: { id: "0a" } });
+    ctx.db.audit({ vaultId: "another", actor: "cli", action: "token.create", detail: { name: "stays" } });
+    expect(ctx.db.deleteVault(vault.vaultId, "cli")).toBe(true);
+    const rows = ctx.db.auditRows(vault.vaultId);
+    expect(JSON.stringify(rows)).not.toMatch(/bob|anna/i);
+    expect(rows.map((r) => [r.actor, r.action])).toContainEqual(["grant", "mcp.save_session"]);
+    expect(rows[0]).toMatchObject({ actor: "cli", action: "vault.delete" });
+    expect(ctx.db.auditRows("another")[0]!.detail).toContain("stays");
+  });
+});

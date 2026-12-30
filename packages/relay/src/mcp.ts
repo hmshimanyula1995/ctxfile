@@ -80,6 +80,8 @@ export interface GrantScope {
   thread: string;
   permission: "read" | "read+ingest";
   grantName: string;
+  /** The id of its token: a guest changes only what it saved itself. */
+  tokenId: string;
 }
 
 export interface VaultServerOptions {
@@ -329,7 +331,7 @@ export function createVaultMcpServer(options: VaultServerOptions): McpServer {
         suggested_first_prompt: session.suggested_first_prompt ?? null,
         transcript: session.transcript ?? null,
         trigger: session.trigger,
-        threadOnly: grant !== undefined,
+        guest: grant?.tokenId,
       }, now);
       const thread = threadShown(result, session.thread ?? grant?.thread);
       record("mcp.save_session", {
@@ -651,7 +653,7 @@ export function createVaultMcpServer(options: VaultServerOptions): McpServer {
         suggested_first_prompt: session.suggested_first_prompt ?? null,
         transcript: session.transcript ?? null,
         trigger: session.trigger,
-        threadOnly: grant !== undefined,
+        guest: grant?.tokenId,
       }, now);
       record("mcp.ingest_context", { session: result.sessionId, thread: result.threadTitle });
       const thread = threadShown(result, session.thread ?? grant?.thread);
