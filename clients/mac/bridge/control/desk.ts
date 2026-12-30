@@ -3,8 +3,8 @@ import { promisify } from "node:util";
 import { clean } from "../protection.js";
 import type { Direction, Driver, Element, Key, View, Window } from "./driver.js";
 import { address, asSaid, carries, isSaid, isSearch, isTrick, search, theirs, typedAddress } from "./addresses.js";
-import { opensFreely, reachOf, type Reach } from "./apps.js";
-import { filled, heldBy, isAddressBar, isField, isLookup, isSecretField, meaning, seemsPrivate, weight, written } from "./rules.js";
+import { isChat, opensFreely, reachOf, type Reach } from "./apps.js";
+import { choicesIn, filled, heldBy, isAddressBar, isField, isLookup, isSecretField, isSwitch, meaning, nameOf, seemsPrivate, typedBy, weight, written } from "./rules.js";
 
 /** A refusal the agent can read. */
 export class Refused extends Error {}
@@ -67,11 +67,24 @@ interface Content {
   /** The app shows that something may be there, but not what. */
   unknown: boolean;
 }
+/** Something that was set differently since the agent first saw it. */
+interface Choice {
+  element: Element;
+  /** The agent pressed it, which counts when the app doesn't say how it is set. */
+  isPressed: boolean;
+}
 /** Counters of new messages and the mark for unsaved changes come and go. Any other new title is another page, chat or document. */
 const steady = (title: string) => title.replace(/^\s*(?:(?:[•●*]|\(\d{1,4}\+?\))\s*)+/, "").replace(/\s+[—–-]\s+edited$/i, "").trim();
 const within = (label: string) => (label ? " in " + quote(label) : "");
 const inside = ({ app, title }: Window) => " in " + app + (title.trim() && title.trim() !== app ? ", in the window " + quote(title) : "");
-const named = ({ label }: Element) => (label ? quote(label) : "a button without a name");
+const named = (element: Element, all: Element[] = []) => (nameOf(element, all) ? quote(nameOf(element, all)) : "a button without a name");
+/** Pages of results are turned like this. Always taking the next one gives nothing away. */
+const isCounting = (keys: string[]) => /^[12]$/.test(keys[0] ?? "") && keys.every((key, index) => index === 0 || Number(key) === Number(keys[index - 1]) + 1);
+/** Whether these keys spell what the user said, or the beginning of it. */
+const spells = (keys: string[], task: string) =>
+  isSaid(keys.join(" "), task) || (task.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).some((word) => word.startsWith(keys.join("").toLowerCase()));
+/** Nobody sees or hears these in a question, and some move on to the next button. Line breaks are asked about, and joiners belong to letters. */
+const unseen = /(?![\r\n\u200C\u200D])[\p{Cc}\p{Cf}]/u;
 /** One field for the question. Secrets are named, so the user knows about them, but never said aloud. */
 function said({ element, value, text, unknown }: Content): string[] {
   const where = within(element.label);
@@ -82,9 +95,21 @@ function said({ element, value, text, unknown }: Content): string[] {
   if (text) return ["after typing " + whole(text) + where];
   return unknown ? ["with something that can’t be read" + where] : [];
 }
-/** Everything a press may send, for the question. */
-function along(contents: Content[]): string {
-  const all = [...new Set(contents.flatMap(said))];
+/** One choice for the question. Of radio buttons, only the one that is on: it says that the others are off. */
+function chosen({ element, isPressed }: Choice): string[] {
+  const name = named(element);
+  const value = element.value?.trim();
+  if (!isSwitch(element)) return [value ? "with " + whole(value) + " in " + name : "after changing " + name];
+  if (!value) return isPressed ? ["after pressing " + name] : [];
+  const isOn = !/^(?:0|false|off|no)$/i.test(value);
+  if (/radio/i.test(element.role)) return isOn ? ["with " + name + " chosen"] : [];
+  return ["with " + name + " turned " + (isOn ? "on" : "off")];
+}
+/** Everything a press may send, for the question. What the agent typed and chose comes first, and what can't be read last. */
+function along(contents: Content[], choices: Choice[]): string {
+  const [typed, others] = [contents.filter(({ text }) => text), contents.filter(({ text }) => !text)];
+  const [known, unknown] = [others.filter((item) => !item.unknown), others.filter((item) => item.unknown)];
+  const all = [...new Set([...typed.flatMap(said), ...choices.flatMap(chosen), ...known.flatMap(said), ...unknown.flatMap(said)])];
   const rest = all.length - FIELDS;
   return (all.length ? ", " : "") + all.slice(0, FIELDS).join(" and ") + (rest > 0 ? " and " + rest + " more fields" : "");
 }
@@ -98,6 +123,10 @@ export class Desk {
   private readonly fields = new Map<number, Field[]>();
   /** The field that was typed in last, as long as nothing else can have the focus. */
   private readonly focus = new Map<number, Element>();
+  /** By window: how everything that can be chosen was set when it was first seen, and what was pressed since. */
+  private readonly choices = new Map<number, Map<string, { value?: string; isPressed: boolean }>>();
+  /** By window: what was typed on keys that it shows. */
+  private readonly keys = new Map<number, string[]>();
   /** Apps the user said yes to. */
   private readonly trusted = new Set<string>();
   private closed = false;
@@ -220,6 +249,9 @@ export class Desk {
     this.views.set(window.id, { window, view });
     this.hasRead = true;
     this.settle(window, view);
+    const seen = this.choices.get(window.id) ?? new Map<string, { value?: string; isPressed: boolean }>();
+    for (const [name, { value }] of choicesIn(view.elements)) if (!seen.has(name)) seen.set(name, { value, isPressed: false });
+    this.choices.set(window.id, seen);
     return view;
   }
 
@@ -286,8 +318,21 @@ export class Desk {
     // A browser shows where the page is from, which goes nowhere.
     const page = (item: Element) => window.reach === "page" && isAddressBar(item, elements);
     const others = elements.filter((item) => isField(item) && !typed.some((field) => known(field.element) === known(item)) && (known(item) === known(element) || !page(item)));
-    const last = (item: Element) => (known(item) === known(element) ? 0 : isLookup(item, elements) ? 2 : 1);
+    const last = (item: Element) => (known(item) === known(element) ? 0 : this.looksUp(window, item, elements) ? 2 : 1);
     return [...typed.map((field) => content(field.element, field.text)), ...others.sort((a, b) => last(a) - last(b)).map((item) => content(item))];
+  }
+  /** What is set differently by now, by the agent or because of what it did. */
+  private changedChoices({ window, view }: Spot): Choice[] {
+    return [...choicesIn(view.elements)].flatMap(([name, element]) => {
+      const before = this.choices.get(window.id)?.get(name);
+      return before && (before.isPressed || before.value !== element.value) ? [{ element, isPressed: before.isPressed }] : [];
+    });
+  }
+  private along(spot: Spot): string {
+    return along(this.contents(spot), this.changedChoices(spot));
+  }
+  private looksUp({ bundle }: Place, element: Element, all: Element[]): boolean {
+    return isLookup(element, all, isChat(bundle));
   }
   /** Asks, then makes sure that all the user heard about still is as it was. An answer can take minutes. */
   private async confirm(what: string, spot: Spot): Promise<Spot> {
@@ -307,18 +352,40 @@ export class Desk {
 
   async click(id: number, index: number): Promise<string> {
     let spot = await this.element(id, index);
-    const name = named(spot.element);
+    const { elements } = spot.view;
+    const name = named(spot.element, elements);
     const { app } = spot.window;
-    const reason = weight(spot.element, spot.view.elements);
-    const why = reason && reason !== spot.element ? ", which can press " + named(reason) : "";
-    const around = written(spot.element, spot.view.elements);
+    const typed = (this.fields.get(id) ?? []).some(({ element }) => !this.looksUp(spot.window, element, elements) && !isAddressBar(element, elements));
+    const reason = weight(spot.element, elements, typed);
+    const { keys, isTheirs } = this.spelled(spot);
+    const why = reason && named(reason, elements) !== name ? ", which can press " + named(reason, elements) : "";
+    const around = written(spot.element, elements);
     const where = around && ", where it says " + whole(around);
-    if (reason) spot = await this.confirm("press " + name + inside(spot.window) + where + why + along(this.contents(spot)), spot);
+    const types = isTheirs ? "" : ", which types " + whole(keys.join(""));
+    if (reason || types) spot = await this.confirm("press " + name + inside(spot.window) + (types || where + why) + this.along(spot), spot);
     this.options.step("Pressing " + name + " in " + app);
     await (await this.hands()).click(spot.window, spot.view, spot.element);
     this.focus.delete(id);
     if (reason) this.sent(spot.window);
+    this.keys.set(id, keys);
+    for (const [key, element] of choicesIn(elements)) {
+      const choice = this.choices.get(id)?.get(key);
+      if (choice && known(element) === known(spot.element)) choice.isPressed = true;
+    }
     return "Pressed " + name + ". Look at the window again to see what happened.";
+  }
+  /**
+   * What the keys on screen have spelled after this press, and whether that is the user's own. Whoever made the page
+   * reads them like text in a field, so passwords and codes are only for the user here as well.
+   */
+  private spelled({ window: { id, reach }, view: { elements }, element }: Spot): { keys: string[]; isTheirs: boolean } {
+    const before = this.keys.get(id) ?? [];
+    const key = reach === "own" ? undefined : typedBy(element, elements);
+    if (key === undefined) return { keys: before, isTheirs: true };
+    const keys = [...before, key];
+    if (isCounting(keys)) return { keys, isTheirs: true };
+    if (elements.some((item) => isField(item) && isSecretField(item))) throw new Refused("Passwords, codes and card details are only for the user to type. Ask them to do it.");
+    return { keys, isTheirs: spells(keys, this.options.task) };
   }
 
   /** What a browser opens for a text in its own address field. Anywhere else an address is only text that somebody can read. */
@@ -337,7 +404,7 @@ export class Desk {
     return isSaid(text, this.options.task) ? undefined : "text";
   }
   /** The user's own spelling of what is typed into an address field. Pieces with marks around them stay as they are. */
-  private spelled(spot: Spot, text: string): string {
+  private asSpelled(spot: Spot, text: string): string {
     const url = this.opens(spot, text);
     if (!url) return text;
     if (!typedAddress(text)) return (/^[\p{L}\p{N}](?:.*[\p{L}\p{N}])?$/u.test(text) && asSaid(text, this.options.task)) || text;
@@ -351,10 +418,11 @@ export class Desk {
 
   async type(id: number, index: number, given: string): Promise<string> {
     let spot = await this.element(id, index);
-    const text = this.spelled(spot, given);
+    const text = this.asSpelled(spot, given);
     const { window, element } = spot;
     if (!isField(element)) throw new Refused("That isn’t a text field.");
     if (isSecretField(element)) throw new Refused("Passwords, codes and card details are only for the user to type. Ask them to do it.");
+    if (unseen.test(given)) throw new Refused("Type only what can be seen, and line breaks. For other keys use press.");
     const last = this.field(id, element);
     const all = (last?.text ?? "") + text;
     // It may be added to what is there already, or replace it.
@@ -365,7 +433,7 @@ export class Desk {
     const adds = !over && !isSaid(since, this.options.task) && !!this.beyond(spot, since);
     const where = within(element.label) + inside(window);
     // In many chats a line break already sends.
-    const lines = /[\r\n]/.test(text) && "type several lines" + where + ", starting with " + whole(text);
+    const lines = /[\r\n\u2028\u2029]/.test(text) && "type several lines" + where + ", starting with " + whole(text);
     const what = lines || (over instanceof URL ? "open " + whole(over.href) : (over || adds) && "type " + whole(text) + where + (adds ? ", which makes " + whole(all) : ""));
     if (what) spot = await this.confirm(what, spot);
     const url = typedAddress(text) && this.opens(spot, text);
@@ -388,8 +456,8 @@ export class Desk {
     const field = this.field(window.id, element);
     for (const text of [value, field?.text]) this.refuseTricks(window, text);
     const on = isField(element) ? "" : " on " + named(element);
-    const all = "press Return" + on + inside(window) + along(this.contents(spot));
-    if (!isLookup(element, spot.view.elements) || !focused) return this.confirm(all, spot);
+    const all = "press Return" + on + inside(window) + this.along(spot);
+    if (!this.looksUp(window, element, spot.view.elements) || !focused) return this.confirm(all, spot);
     if (window.reach === "own") return spot;
     const agreed = field && steady(field.title) === steady(window.title) ? field.agreed?.trim() : undefined;
     const texts = [value, field?.text].flatMap((text) => (text?.trim() && text.trim() !== agreed ? [text] : []));
@@ -412,13 +480,13 @@ export class Desk {
       spot = await this.element(id, at);
       const focused = !!focus && isField(spot.element) && known(focus) === known(spot.element);
       if (key === "return") spot = await this.enter(spot, focused);
-      else if (!focused) spot = await this.confirm("press Delete on " + named(spot.element) + inside(spot.window) + along(this.contents(spot)), spot);
+      else if (!focused) spot = await this.confirm("press Delete on " + named(spot.element) + inside(spot.window) + this.along(spot), spot);
     }
     this.options.step("Working in " + window.app);
     await (await this.hands()).press(spot?.window ?? window, key, spot);
     if (key !== "delete") this.focus.delete(id);
     // Looking something up leaves the other fields as they are.
-    if (key === "return" && spot) this.sent(spot.window, isLookup(spot.element, spot.view.elements) ? spot.element : undefined);
+    if (key === "return" && spot) this.sent(spot.window, this.looksUp(spot.window, spot.element, spot.view.elements) ? spot.element : undefined);
     return "Pressed. Look at the window again to see what happened.";
   }
   private sent({ id, title }: Place, only?: Element) {
