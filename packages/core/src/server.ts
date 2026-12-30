@@ -54,7 +54,8 @@ import {
   type TaskBackend,
   type TaskToolContext,
 } from "./task-tools.js";
-import { privateIn, privateSessions } from "./take-chat.js";
+import { privateIn } from "./private-chats.js";
+import { privateSessions } from "./take-chat.js";
 import { renderInboxLine, singleLine, type TaskRecord } from "./tasks.js";
 import { VERSION } from "./version.js";
 

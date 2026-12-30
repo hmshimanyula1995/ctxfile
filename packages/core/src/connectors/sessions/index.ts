@@ -101,8 +101,8 @@ export const QUESTION = "A question from ctxfile ask.";
 
 /** Of the room for a chat, what the one before it may take. */
 const SHARE_BEFORE = 1 / 3;
-/** How many chats of a tool are looked at: a few, since the file written last isn't always the chat used last. More only while all of them are no use. */
-const [FIRST_LOOK, LAST_LOOK] = [4, 256];
+/** How many chats of a tool are looked at: at first the newest, and more only while all of them are no use. */
+const [FIRST_LOOK, LAST_LOOK] = [1, 512];
 
 /** The newest turns of the earlier chats, each with where it was. */
 function earlierChats(parts: HandoverPart[], room: number): HandoverPart[] {

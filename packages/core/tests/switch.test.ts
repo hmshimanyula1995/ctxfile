@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -102,14 +102,22 @@ describe("ctxfile switch", () => {
     const lines = texts.map((text, i) => JSON.stringify({ type: i % 2 ? "assistant" : "user", cwd, timestamp: at, message: { role: i % 2 ? "assistant" : "user", content: text } }));
     writeFileSync(path.join(folder, "s1.jsonl"), `${lines.join("\n")}\n`);
   }
-  function codexChat(text: string, at = "2026-12-30T11:00:00.000Z"): void {
+  function codexChat(text: string, at = "2026-12-30T11:00:00.000Z", id = "c1"): void {
     const folder = path.join(home, ".codex", "sessions", "2026", "12", "30");
     mkdirSync(folder, { recursive: true });
     const lines = [
-      { type: "session_meta", payload: { id: "c1", cwd: root } },
+      { type: "session_meta", payload: { id, cwd: root } },
       { type: "response_item", timestamp: at, payload: { type: "message", role: "user", content: [{ type: "input_text", text }] } },
     ];
     writeFileSync(path.join(folder, "rollout-1.jsonl"), `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);
+  }
+
+  function codexChatIn(folder: string, text: string): void {
+    const chosen = root;
+    root = folder;
+    mkdirSync(root, { recursive: true });
+    codexChat(text, undefined, "other");
+    root = chosen;
   }
 
   interface Launched {
@@ -424,7 +432,9 @@ describe("ctxfile switch", () => {
     const folder = path.join(home, ".claude", "projects", encodeProjectPath(root));
     renameSync(path.join(folder, "s1.jsonl"), path.join(folder, "s0.jsonl"));
     claudeChat(["the newest plan"], { at: "2026-12-30T09:00:00.000Z" });
-    utimesSync(path.join(folder, "s1.jsonl"), WEEK_AGO, WEEK_AGO);
+    utimesSync(path.join(folder, "s1.jsonl"), new Date("2026-12-30T09:00:01.000Z"), new Date("2026-12-30T09:00:01.000Z"));
+    // However many others were written since, by a sync for example.
+    for (let n = 2; n < 9; n += 1) copyFileSync(path.join(folder, "s0.jsonl"), path.join(folder, `s${n}.jsonl`));
     expect((await run(["--print"])).printed).toContain("the newest plan");
   });
 
@@ -789,6 +799,19 @@ describe("ctxfile switch", () => {
     const { printed } = await run(["--print"]);
     expect(printed).toContain("add retries");
     expect(printed).not.toContain("velvet");
+    // Also when that folder keeps its data in a place of its own.
+    setSessionSources(whole, ["codex"], home);
+    codexChatIn(path.join(whole, "packages", "other"), "the other velvet plan");
+    expect((await run(["--print"])).printed).toContain("other velvet");
+    const other = path.join(whole, "packages", "other");
+    writeFileSync(path.join(other, ".ctxfile.json"), JSON.stringify({ cacheDir: path.join(home, "own-data") }));
+    const config = loadConfig({ root: other });
+    allowSettings(config, settingsRequest(config)!.hash, home);
+    const seen = async () => JSON.stringify(await (await connect("stdio")).callTool({ name: "get_context", arguments: {} }));
+    makePrivate("other", other);
+    expect(await seen()).not.toContain("other velvet");
+    await expect(run(["--print"])).rejects.toThrow(/private thread/);
+    setSessionSources(whole, ["claude-code", "codex"], home);
     // One next to it, with a name that begins the same, is none of its business.
     mkdirSync(`${whole}-two`);
     makePrivate("s1", `${whole}-two`);

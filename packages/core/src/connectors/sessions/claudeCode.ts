@@ -5,7 +5,7 @@ import type { SessionDigest } from "../../engine/types.js";
 import { isWithin } from "../../paths.js";
 import type { Connector } from "../types.js";
 import { buildDigest, type Digest, type Turn } from "./digest.js";
-import { currentBranch, modifiedAt } from "./transcript.js";
+import { currentBranch, modifiedAt, newestSessions } from "./transcript.js";
 
 export interface ClaudeCodeConnectorOptions {
   /** Override for tests; defaults to ~/.claude. */
@@ -144,13 +144,7 @@ export function createClaudeCodeConnector(options: ClaudeCodeConnectorOptions = 
         .sort((a, b) => b.mtimeMs - a.mtimeMs)
         .slice(0, MAX_FILES);
 
-      const sessions: SessionDigest[] = [];
-      for (const file of files) {
-        if (sessions.length === maxSessions) break;
-        const session = parseSessionFile(file.filePath, config.root, maxTokensPerSession, digest);
-        if (session) sessions.push(session);
-      }
-      return { sessions };
+      return { sessions: newestSessions(files, maxSessions, ({ filePath }) => parseSessionFile(filePath, config.root, maxTokensPerSession, digest)) };
     },
   };
 }

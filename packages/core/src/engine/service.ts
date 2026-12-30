@@ -3,8 +3,9 @@ import os from "node:os";
 import type { ResolvedConfig } from "../config.js";
 import { tokenizeTitle } from "../connectors/vault-frontmatter.js";
 import type { Connector, SnapshotHints, Summarizer } from "../connectors/types.js";
-import { chatsOfUnnamedSaves, mergeIngestedSessions, type UnnamedSave } from "../ingest.js";
+import { chatsOfUnnamedSaves, mergeIngestedSessions } from "../ingest.js";
 import { permissionsPath, settingsAllowed } from "../permissions.js";
+import { privateBelow, privateIn, together, type Saved } from "../private-chats.js";
 import type { SnapshotCache } from "../storage/cache.js";
 import type { IngestStore } from "../storage/ingest-store.js";
 import { UserError } from "../user-error.js";
@@ -75,9 +76,9 @@ export function createSnapshotService(
   });
 
   /** Null when that can't be told. Then a snapshot is made without any chats, and none that has some is used again. */
-  function privateChats(): { ids: string[]; saves: UnnamedSave[] } | null {
+  function privateChats(): Saved | null {
     try {
-      return { ids: ingest?.privateSessionIds(config.root) ?? [], saves: ingest?.unnamedPrivateSaves(config.root) ?? [] };
+      return ingest ? together(privateIn(ingest, config.root), privateBelow(config.root, deps.homedir)) : { ids: [], unnamed: [] };
     } catch (error) {
       console.error("ctxfile: can't tell which threads are private, so all chats are left out:", error);
       return null;
@@ -137,7 +138,7 @@ export function createSnapshotService(
     // A private thread is in no snapshot, however its chats are read.
     const known = privateChats();
     if (known === null) return { ...ctx, sessions: undefined };
-    const hidden = new Set([...known.ids, ...chatsOfUnnamedSaves(ctx.sessions ?? [], known.saves)]);
+    const hidden = new Set([...known.ids, ...chatsOfUnnamedSaves(ctx.sessions ?? [], known.unnamed)]);
     const chats = ctx.sessions?.filter(({ sessionId }) => !hidden.has(sessionId));
     try {
       return { ...ctx, sessions: mergeIngestedSessions(chats, ingest.listPublic(config.root)) };

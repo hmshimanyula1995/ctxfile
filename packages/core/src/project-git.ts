@@ -26,6 +26,9 @@ const OF_ANOTHER = [
   ...["GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GIT_REPLACE_REF_BASE", "GIT_NO_REPLACE_OBJECTS"],
 ];
 
+/** For a program that works in another repository than the one ctxfile was started for. */
+export const withoutRepository = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => Object.fromEntries(Object.entries(env).filter(([name]) => !OF_ANOTHER.includes(name.toUpperCase())));
+
 const CLOSED = ["core.fsmonitor=false", "core.hooksPath=/dev/null", "log.showSignature=false", "diff.autoRefreshIndex=false"];
 /** Settings that name a program under a name of their own. */
 const NAMED = { filter: ["clean=", "smudge=", "process=", "required=false"], hook: ["enabled=false"] };
@@ -63,8 +66,7 @@ export async function closedGit(run: RunGit, { userFilters = false }: ClosedGitO
 export function gitIn(root: string, { extra = {}, project = root }: { extra?: NodeJS.ProcessEnv; project?: string } = {}): RunGit {
   // npm puts the project's own programs on the PATH, and one of them can be called "git".
   const { file } = findProgram(["git"], project);
-  const inherited = Object.entries(safeEnvironment(project)).filter(([name]) => !OF_ANOTHER.includes(name.toUpperCase()));
-  const env = { ...Object.fromEntries(inherited), ...CLOSED_GIT_ENV, ...extra };
+  const env = { ...withoutRepository(safeEnvironment(project)), ...CLOSED_GIT_ENV, ...extra };
   return (args, input) =>
     new Promise((resolve, reject) => {
       if (file === null) return reject(new Error("git isn't installed on this computer"));

@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants, createReadStream, existsSync, type Dirent } from "node:fs";
 import { chmod, copyFile, link, lstat, mkdir, readdir, readFile, readlink, rename, rm, rmdir, symlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { CLOSED_GIT_ENV, closedGit, type RunGit } from "ctxfile";
+import { CLOSED_GIT_ENV, closedGit, toolChatsIn, type RunGit } from "ctxfile";
 import { z } from "zod";
 import { generated, isSecret } from "./protection.js";
 
@@ -57,7 +57,6 @@ async function hashOf(path: string): Promise<string> {
   return hash.digest("hex");
 }
 
-const isChat = (name: string) => name.startsWith(".aider.");
 /** Names are compared the way they are written. Only accents can be stored in two ways, and Git tells the other one. */
 const written = (name: string) => name.normalize("NFC");
 
@@ -127,17 +126,21 @@ const git = (root: string): RunGit => (args) =>
     execFile("/usr/bin/git", args, { cwd: root, timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env }, (error, stdout) => (error ? reject(error) : resolve(stdout)));
   });
 
-const isLeftOut = (name: string) => isSecret(name) || isChat(name);
+/** What no agent may open, and chats that a tool keeps in the project. Those go on while an agent works. */
+function leftOut(root: string): (path: string) => boolean {
+  const isChat = toolChatsIn(root);
+  return (path) => isChat(path) || path.split("/").some(isSecret);
+}
 
 /** Goes through the folders where there is no Git, and notes what it passes over. Ends as soon as there are more files than `most`. */
-async function walk(root: string, most: number, folder = "", found: Listing = { paths: [], ignored: [] }): Promise<Listing> {
+async function walk(root: string, most: number, isLeftOut = leftOut(root), folder = "", found: Listing = { paths: [], ignored: [] }): Promise<Listing> {
   for (const entry of (await unlessGone(readdir(join(root, folder), { withFileTypes: true }))) ?? []) {
     const path = folder ? folder + "/" + entry.name : entry.name;
     if (found.paths.length > most) break;
-    if (isLeftOut(entry.name)) continue;
+    if (isLeftOut(path)) continue;
     if (!entry.isDirectory()) found.paths.push(path);
     else if (generated.has(entry.name)) found.ignored.push(path + "/");
-    else await walk(root, most, path, found);
+    else await walk(root, most, isLeftOut, path, found);
   }
   return found;
 }
@@ -154,7 +157,8 @@ interface Listing {
  */
 async function listed(root: string, most: number): Promise<Listing> {
   if (!inGit(root)) return walk(root, most);
-  const names = (paths: string[]) => [...new Set(paths)].filter((path) => !path.split("/").some(isLeftOut));
+  const isLeftOut = leftOut(root);
+  const names = (paths: string[]) => [...new Set(paths)].filter((path) => !isLeftOut(path));
   const run = await closedGit(git(root));
   const list = async (...kinds: string[]) => (await run(["ls-files", "-z", "--exclude-standard", "--others", ...kinds])).split("\0").filter(Boolean);
   const [paths, ignored] = await Promise.all([list("--cached"), list("--ignored", "--directory")]);
@@ -197,6 +201,9 @@ async function setAside(root: string, path: string, seen: File, to: string): Pro
   await rm(to, { force: true });
   return false;
 }
+
+/** Whether two names differ only in their capitals, which are the same place on a Mac. */
+const alike = (one: string, other: string) => written(one).toLowerCase() === written(other).toLowerCase();
 
 /** The folders on the way to a file, the outermost first. */
 const above = (path: string) => path.split("/").slice(0, -1).map((_, index, names) => names.slice(0, index + 1).join("/"));
@@ -291,7 +298,7 @@ export async function changes(id: string, root: string, store: string, limits: L
     const before = files[path];
     if (!before && old(path)) return;
     let after = await folders.file(path);
-    if (before && after && before.changed === after.changed && before.size === after.size && before.mode === after.mode) return;
+    if (before && after && before.inode === after.inode && before.changed === after.changed && before.size === after.size && before.mode === after.mode) return;
     if (before?.copy) before.hash = await hashOf(join(folder, before.copy));
     if (after && after.link === undefined) {
       // An agent can fill the disk. Beyond the limit a file is only recognized again, so it can be undone but not redone.
@@ -324,13 +331,17 @@ export async function changes(id: string, root: string, store: string, limits: L
     });
   }
   const [made, gone]: [string[], string[]] = [[], []];
+  const older = Object.keys(modes);
+  /** By its exact name: a Mac also finds "Src" under the name "src". */
+  const isThere = async (name: string) => !!(await folders.entry(name))?.isDirectory();
   await each(new Set(found.flatMap(({ path }) => above(path))), async (name) => {
-    const info = await unlessGone(lstat(join(root, name)));
-    if (!info?.isDirectory()) return void (name in modes && gone.push(name));
-    if (name in modes) return;
+    const [info, isHere] = [await unlessGone(lstat(join(root, name))), await isThere(name)];
+    if (!isHere || !info) return void (older.includes(name) && gone.push(name));
+    if (older.includes(name)) return;
     modes[name] = info.mode & 0o777;
-    // An empty folder isn't in any list of files, but it is older than the agent's work.
-    if (info.birthtimeMs >= at) made.push(name);
+    const former = older.find((other) => alike(other, name));
+    // An empty folder isn't in any list of files, but it is older than the agent's work. One that only got other capitals is, too.
+    if (info.birthtimeMs >= at || (former !== undefined && !(await isThere(former)))) made.push(name);
   });
   await writeFile(join(folder, "changes.json"), JSON.stringify({ root, changes: found, folders: modes, made, gone }), { mode: 0o600 });
   await rm(join(folder, "taken.json"), { force: true });
@@ -411,6 +422,12 @@ export async function restore(id: string, root: string, store: string, again = f
       // Only what came with the change goes with it, and only when it is empty.
       if (!passing.has(name) || !(await rmdir(join(root, name)).then(() => true, () => false))) break;
     }
+  }
+  // A folder that still holds something Git ignores can't go. When only its capitals changed, it gets the old ones back.
+  for (const name of (again ? made : gone).sort((a, b) => a.length - b.length)) {
+    const folders = new Folders(root);
+    const now = await folders.spelling(name);
+    if (now !== name && alike(now, name) && passing.has(now) && (await open(root, name, folders))) await rename(join(root, now), join(root, name));
   }
   const opened: string[] = [];
   /** False when something else is there by now. */

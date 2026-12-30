@@ -1,12 +1,9 @@
-import { existsSync } from "node:fs";
-import path from "node:path";
 import { loadConfig, type ResolvedConfig } from "./config.js";
 import { newestHandoff, type Handoff, type PrivateChats } from "./connectors/sessions/index.js";
 import { TOOL_NAMES } from "./handover.js";
-import type { UnnamedSave } from "./ingest.js";
 import { sessionMark } from "./kept-handovers.js";
 import { SESSION_SOURCES, sessionSources, type SessionSource } from "./permissions.js";
-import { IngestStore } from "./storage/ingest-store.js";
+import { privateAt, privateBelow, together, type Saved } from "./private-chats.js";
 
 /** Takes the user's newest chat out of another tool for a command, with the user's consent. */
 
@@ -15,24 +12,6 @@ export function toTool(name: string): SessionSource {
   const tool = SESSION_SOURCES.find((source) => source === known);
   if (!tool) throw new Error(`unknown tool "${name}"; use ${SESSION_SOURCES.join(", ")}`);
   return tool;
-}
-
-interface Saved {
-  ids: string[];
-  unnamed: UnnamedSave[];
-}
-
-export const privateIn = (store: IngestStore, root: string): Saved => ({ ids: store.privateSessionIds(root), unnamed: store.unnamedPrivateSaves(root) });
-
-function privateAt(data: string, root: string): Saved {
-  const file = path.join(data, "ingest.db");
-  if (!existsSync(file)) return { ids: [], unnamed: [] };
-  const store = new IngestStore(file);
-  try {
-    return privateIn(store, root);
-  } finally {
-    store.close();
-  }
 }
 
 /** The chats in private threads: this project's, which fail when they can't be told so that none is given out by
@@ -44,12 +23,13 @@ export function privateSessions(config: ResolvedConfig, homedir?: string, own = 
     known.set(key, saved);
     return saved;
   };
-  const together = (...saved: Saved[]): PrivateChats => ({ marks: new Set(saved.flatMap(({ ids }) => ids.map(sessionMark))), unnamed: saved.flatMap(({ unnamed }) => unnamed) });
+  const whole = (root: string): Saved =>
+    kept(JSON.stringify([root]), () => together(root === config.root ? own() : privateAt(loadConfig({ root, homedir }).cacheDir, root), privateBelow(root, homedir)));
+  const marked = ({ ids, unnamed }: Saved): PrivateChats => ({ marks: new Set(ids.map(sessionMark)), unnamed });
   return (root, data) => {
-    if (root === config.root && data === undefined) return together(own());
+    if (root === config.root && data === undefined) return marked(whole(root));
     try {
-      const now = kept(JSON.stringify([root]), () => (root === config.root ? own() : privateAt(loadConfig({ root, homedir }).cacheDir, root)));
-      return data === undefined ? together(now) : together(now, kept(JSON.stringify([root, data]), () => privateAt(data, root)));
+      return marked(data === undefined ? whole(root) : together(whole(root), kept(JSON.stringify([root, data]), () => privateAt(data, root))));
     } catch {
       return null;
     }

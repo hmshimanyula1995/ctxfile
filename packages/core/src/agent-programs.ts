@@ -6,6 +6,7 @@ import { CHAT_GLOBS, chatPlacesIn } from "./connectors/tool-chats.js";
 import { isWithin, realPath } from "./paths.js";
 import type { SessionSource } from "./permissions.js";
 import { findProgram, safeEnvironment } from "./programs.js";
+import { withoutRepository } from "./project-git.js";
 import { DENIED_FOLDERS, DENIED_GLOBS, inAnyCase, redactContent } from "./redact.js";
 import { singleLine } from "./tasks.js";
 
@@ -158,7 +159,9 @@ export async function openAgent(bin: string, args: string[], cwd: string, { root
   return new Promise((resolve, reject) => {
     // Ctrl-C is for the agent. Ending here first would take the terminal away from it.
     const ignore = (): void => undefined;
-    const child = spawn(forShell([file])[0]!, forShell(args), { cwd, env: safeEnvironment(root), stdio: "inherit", shell: SHELL });
+    // In a worktree of its own, the agent's git must not work in the project.
+    const env = realPath(cwd) === realPath(root) ? safeEnvironment(root) : withoutRepository(safeEnvironment(root));
+    const child = spawn(forShell([file])[0]!, forShell(args), { cwd, env, stdio: "inherit", shell: SHELL });
     process.on("SIGINT", ignore);
     child.once("error", (error) => {
       process.off("SIGINT", ignore);
@@ -176,6 +179,7 @@ export const ASKED = "CTXFILE_ASKED";
 
 const PATIENCE_MS = 15 * 60_000;
 const MAX_ANSWER = 4 * 1024 * 1024;
+const MAX_COMPLAINT = 64_000;
 
 /** One question to an agent that then ends. Gives its answer, or throws with the last thing it complained about. */
 export async function askAgent(bin: string, args: (file: string, root: string) => string[], question: string, cwd: string, { root = cwd, env: extra = {} }: RunOptions = {}): Promise<string> {
@@ -189,7 +193,11 @@ export async function askAgent(bin: string, args: (file: string, root: string) =
       answer += text;
       if (answer.length > MAX_ANSWER) child.kill();
     });
-    child.stderr.setEncoding("utf8").on("data", (text: string) => (complaint = (complaint + text).slice(-64_000)));
+    child.stderr.setEncoding("utf8").on("data", (text: string) => {
+      complaint += text;
+      // Whole lines only: the rest of a secret whose beginning is gone no longer looks like one.
+      if (complaint.length > MAX_COMPLAINT) complaint = /\n([^]*)$/.exec(complaint.slice(-MAX_COMPLAINT))?.[1] ?? "";
+    });
     // It can end before it has read the question; how it ended says more.
     child.stdin.on("error", () => undefined).end(question);
     child.once("error", reject);

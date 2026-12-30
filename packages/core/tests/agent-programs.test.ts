@@ -22,6 +22,12 @@ describe("askAgent", () => {
     await expect(askAgent("ctxfile-no-such-agent", () => [], "", process.cwd())).rejects.toThrow("not installed");
   });
 
+  it("shows no part of a secret whose beginning didn't fit", async () => {
+    const script = "console.error('see ghp_' + 'a1B2'.repeat(9) + ' ' + 'y'.repeat(63970)); process.exitCode = 2";
+    await expect(node(script)).rejects.toThrow(/^it ended with code 2$/);
+    await expect(node(script + "; console.error('not signed in')")).rejects.toThrow(/^not signed in$/);
+  });
+
   it("marks the agent as asked, and survives one that doesn't read the question", async () => {
     expect(await node("process.stdin.destroy(); console.log(process.env.CTXFILE_ASKED)", "x".repeat(2_000_000))).toBe("1");
   });
@@ -100,6 +106,14 @@ describe("finding a program", () => {
     for (const rule of [claude, codex]) for (const name of ["history.jsonl", "projects/**"].map(inAnyCase)) expect(rule).toContain(`**/.${inAnyCase("claude")}/${name}`);
     vi.stubEnv("CODEX_HOME", path.join(root, "it's"));
     expect(rules).toThrow(/can't be kept closed/);
+  });
+
+  it("doesn't take the settings of the project's git along into a folder of its own", async () => {
+    vi.stubEnv("GIT_DIR", path.join(root, ".git"));
+    const script = ["-e", "process.exit(process.env.GIT_DIR ? 3 : 4)"];
+    if (process.platform === "win32") script[1] = script[1]!.replaceAll(" ", "");
+    expect(await openAgent("node", script, root, { root })).toBe(3);
+    expect(await openAgent("node", script, base, { root })).toBe(4);
   });
 
   it("says what is wrong instead of starting one", async () => {

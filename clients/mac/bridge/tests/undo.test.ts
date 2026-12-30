@@ -243,6 +243,31 @@ it.skipIf(!blind(place)).each([[true], [false]])("follows a file whose name only
   expect([readdirSync(join(root, "src")), read("src/Cart.ts")]).toEqual([["Cart.ts"], "ours\n"]);
 });
 
+it.skipIf(!blind(place)).each([[true], [false]])("follows a folder whose name only changes its capitals (Git: %s)", async (versioned) => {
+  rmSync(base, { recursive: true, force: true });
+  base = realpathSync(mkdtempSync(join(place, "ctxfile-undo-")));
+  root = join(base, "shop");
+  mkdirSync(root);
+  put("src/deep/cart.ts", "ours\n");
+  put("src/kept.ts", "same\n");
+  // Not in any list, so it stays where it is and keeps the folder from going.
+  put("src/.env", "KEY=1\n");
+  if (versioned) {
+    git("init", "-q");
+    git("add", "-A");
+  }
+  const id = await take();
+  renameSync(join(root, "src"), join(root, "Src"));
+  put("Src/deep/cart.ts", "theirs\n");
+  await see(id);
+  expect(await back(id)).toEqual({ kept: [] });
+  expect(readdirSync(root).filter((name) => name !== ".git")).toEqual(["src"]);
+  expect([read("src/deep/cart.ts"), read("src/kept.ts"), read("src/.env")]).toEqual(["ours\n", "same\n", "KEY=1\n"]);
+  expect(await back(id, true)).toEqual({ kept: [] });
+  expect(readdirSync(root).filter((name) => name !== ".git")).toEqual(["Src"]);
+  expect([read("Src/deep/cart.ts"), read("Src/kept.ts"), read("Src/.env")]).toEqual(["theirs\n", "same\n", "KEY=1\n"]);
+});
+
 it("sets nothing aside when Git can't tell what to leave out", async () => {
   mkdirSync(join(root, ".git"));
   put(".gitignore", "data/\n");
