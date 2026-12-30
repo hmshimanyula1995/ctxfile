@@ -126,7 +126,8 @@ struct AccessControl: View {
 
     var body: some View {
         Menu {
-            Picker("Agents may", selection: Binding(get: { model.access }, set: choose)) {
+            // Swift 6.3.3 crashes on the Mac when the method itself is handed over here instead of a closure.
+            Picker("Agents may", selection: Binding(get: { model.access }, set: { choose($0) })) {
                 ForEach(ProjectAccess.allCases) { item in Label(item.title, systemImage: item.symbol).tag(item) }
             }.pickerStyle(.inline)
         } label: {
