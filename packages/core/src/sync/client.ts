@@ -112,6 +112,8 @@ export interface PayloadClass {
   /** False when this build does not understand the payload's kind. */
   known: boolean;
   kind: string | null;
+  /** The record it belongs to, by its natural id. */
+  within?: string;
 }
 
 export interface LocalBlobSource {
@@ -158,6 +160,9 @@ export interface SyncResult {
 const MERGE_ATTEMPTS = 5;
 /** How often in a row to wait for a relay that takes nothing. Together longer than the minute it counts by. */
 export const WAITS = 6;
+
+/** How the kind of a record begins that this build knows, but can't use, because something in it is missing. */
+export const DAMAGED = "damaged ";
 
 export class SyncClient {
   private unreadable = 0;
@@ -220,17 +225,21 @@ export class SyncClient {
       withheld !== true && (onlyWith === undefined || (remote.get(await deriveBlobId(this.key, onlyWith))?.version ?? Infinity) < onlyOver);
     // Of each kind the deletions go first, as they make room.
     const mine = async () => [...(await this.localEntries())].sort(([, a], [, b]) => Number(b.deleted) - Number(a.deleted));
+    const there = new Set(remote.keys());
     for (const [id, entry] of await mine()) {
       if (!entry.merges || !(await mayLeave(entry))) continue;
       const isStored = await this.unlessRefused(id, entry, () => this.pushMerged(id, entry, remote.get(id)?.version ?? null, agreed.get(id)));
-      if (isStored) done.pushed += 1;
+      if (!isStored) continue;
+      done.pushed += 1;
+      there.add(id);
     }
     for (const [id, entry] of await mine()) {
       if (entry.merges || !(await mayLeave(entry))) continue;
       const around = entry.within === undefined || entry.deleted ? undefined : await deriveBlobId(this.key, entry.within);
-      const missing = around !== undefined && !remote.has(around) ? this.refused.get(around) : undefined;
-      if (missing) {
-        this.refused.set(id, { version: entry.version, why: missing.why });
+      if (around !== undefined && !there.has(around)) {
+        // Refused, or made by another process only after the threads went out. Then it goes with the next sync.
+        const refused = this.refused.get(around);
+        if (refused) this.refused.set(id, { version: entry.version, why: refused.why });
         continue;
       }
       const theirs = remote.get(id)?.version ?? null;
@@ -344,6 +353,8 @@ export class SyncClient {
     const agreed = await this.agreed();
     const skipped = (await this.local.skipped?.()) ?? new Map<string, number>();
     const incoming: SyncEntry[] = [];
+    /** What each of them belongs to, by the opaque id. */
+    const around = new Map<SyncEntry, string>();
     const unusable: { blobId: string; version: number; kind: string | null }[] = [];
     const unreadable: typeof unusable = [];
     const remote = await this.relay.list();
@@ -364,7 +375,7 @@ export class SyncClient {
         unusable.push({ blobId: meta.id, version: meta.version, kind: cls.kind });
         continue;
       }
-      incoming.push({
+      const entry: SyncEntry = {
         // The payload carries the natural id; the source re-derives it there.
         naturalId: meta.id,
         blobId: meta.id,
@@ -372,16 +383,24 @@ export class SyncClient {
         version: blob.meta.version,
         deleted: blob.meta.deleted,
         payload,
-      });
+      };
+      incoming.push(entry);
+      if (cls?.within !== undefined) around.set(entry, await deriveBlobId(this.key, cls.within));
     }
     // A record's id comes from the key as well, so with the right one something fits.
     if (unreadable.length > 0 && incoming.length + unusable.length === 0 && !remote.some(({ id }) => local.has(id))) {
       throw new Error("none of the vault's records can be read with this key");
     }
-    this.unreadable += unreadable.length;
     if (unusable.length + unreadable.length > 0) await this.local.recordSkipped?.([...unusable, ...unreadable]);
-    if (incoming.length === 0) return 0;
-    return this.local.apply(incoming);
+    // A thread that nobody here can read, and that isn't here, may be a private one.
+    const lost = new Set([...unusable, ...unreadable].map(({ blobId }) => blobId));
+    for (const { id, version } of remote) if ((skipped.get(id) ?? -1) >= version) lost.add(id);
+    const usable = incoming.filter((entry) => {
+      const id = around.get(entry);
+      return id === undefined || local.has(id) || !lost.has(id);
+    });
+    this.unreadable += unreadable.length + unusable.filter(({ kind }) => kind?.startsWith(DAMAGED)).length + incoming.length - usable.length;
+    return usable.length === 0 ? 0 : this.local.apply(usable);
   }
 
   /** Pull first (so local state has seen the freshest remote), then push. */

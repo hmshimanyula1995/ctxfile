@@ -88,6 +88,8 @@ export class VaultFull extends Error {
 }
 /** What a stored record takes besides its data. Counted, or empty records would be free. */
 const RECORD_BYTES = 200;
+/** What counts as small: more than any record without text of its own. */
+const SMALL = 4_096;
 
 export interface ApproverKeyRow {
   vault_id: string;
@@ -452,6 +454,15 @@ export class RelayDb {
     return { meta: { id: row.id, version: row.version, deleted: row.deleted === 1 }, data: new Uint8Array(row.data) };
   }
 
+  /** Takes a record away again that was only just made, unless somebody changed it since. */
+  dropBlob(vaultId: string, id: string, version: number): void {
+    this.count(vaultId);
+    this.db.transaction(() => {
+      const found = this.db.prepare("DELETE FROM blobs WHERE vault_id = ? AND id = ? AND version = ? RETURNING LENGTH(data) AS size").get(vaultId, id, version) as { size: number } | undefined;
+      if (found) this.takeRoom(vaultId, -(found.size + RECORD_BYTES), false);
+    }).immediate();
+  }
+
   /** LWW at the relay too: an older version never clobbers a newer one. */
   putBlob(vaultId: string, id: string, meta: SyncBlobMeta, data: Uint8Array): boolean {
     return this.putBlobIf(vaultId, id, meta, data) === "stored";
@@ -469,7 +480,7 @@ export class RelayDb {
         | undefined;
       if (expected !== undefined && (existing?.version ?? null) !== expected) return "conflict";
       if (existing && existing.version >= meta.version) return "stale";
-      this.takeRoom(vaultId, existing ? data.length - existing.size : data.length + RECORD_BYTES);
+      this.takeRoom(vaultId, existing ? data.length - existing.size : data.length + RECORD_BYTES, !existing);
       this.db
         .prepare(
           `INSERT INTO blobs (vault_id, id, version, deleted, data, updated_at) VALUES (?, ?, ?, ?, ?, ?)
@@ -490,11 +501,14 @@ export class RelayDb {
     this.counted.add(vaultId);
   }
 
-  /** One vault must not fill the disk for all others. What makes it smaller always goes through. */
-  private takeRoom(vaultId: string, more: number): void {
+  /** One vault must not fill the disk for all others. What makes it smaller always goes through. A little is kept free for
+      what is small, like the record of a thread, and as much again for small changes: a deletion or a private mark can
+      make a record a few bytes longer. */
+  private takeRoom(vaultId: string, more: number, isNew: boolean): void {
     if (this.maxVaultBytes === 0) return;
+    const spare = more > SMALL ? 0 : Math.ceil(this.maxVaultBytes / 16) * (isNew ? 1 : 2);
     const { total } = (this.db.prepare("SELECT stored_bytes AS total FROM vaults WHERE id = ?").get(vaultId) as { total: number } | undefined) ?? { total: 0 };
-    if (more > 0 && total + more > this.maxVaultBytes) throw new VaultFull(this.maxVaultBytes);
+    if (more > 0 && total + more > this.maxVaultBytes + spare) throw new VaultFull(this.maxVaultBytes);
     this.db.prepare("UPDATE vaults SET stored_bytes = stored_bytes + ? WHERE id = ?").run(more, vaultId);
   }
 

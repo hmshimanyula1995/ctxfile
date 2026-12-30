@@ -140,6 +140,20 @@ describe("importing a partner's thread", () => {
     expect((await sessions(home)).find((s) => s.thread_title === "Launch")?.transcript).toBeNull();
   });
 
+  it("stores the thread before its sessions, and writes down what came in, also when the vault gets full", async () => {
+    const { db } = home.ctx;
+    const limit = 512 * 1024 * 1024;
+    // Counted once, from then on this number is kept up.
+    await saves(home, "s-0", "Other", "Ours.");
+    db.db.prepare("UPDATE vaults SET stored_bytes = ? WHERE id = ?").run(limit - 9_000, home.vault.vaultId);
+    const long = "word ".repeat(1_400);
+    await expect(imports([theirs("s-1", long), theirs("s-2", long), theirs("s-3", long), thread()])).rejects.toThrow(/full/);
+    expect((await all(home)).filter((p) => p.kind === "thread").map((p) => p.title).sort()).toEqual(["Launch", "Other"]);
+    expect((await sessions(home)).map((s) => s.session_id)).toHaveLength(2);
+    const row = db.db.prepare("SELECT detail FROM audit WHERE action = 'federation.import'").get() as { detail: string };
+    expect(JSON.parse(row.detail)).toMatchObject({ thread: "Launch", imported: 2 });
+  });
+
   it("does not let the partner rewrite our sessions or our thread of the same name", async () => {
     await saves(home, "s-1", "Launch", "Our launch plan.");
     const ours = (await all(home)).find((p) => p.kind === "thread");

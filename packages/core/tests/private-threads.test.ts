@@ -12,6 +12,7 @@ import { chatsOfUnnamedSaves, ingestInputSchema } from "../src/ingest.js";
 import { allowSettings, setSessionSources, settingsRequest } from "../src/permissions.js";
 import { createRuntime, type Runtime } from "../src/runtime.js";
 import { createServerForRuntime } from "../src/server.js";
+import { IngestStore } from "../src/storage/ingest-store.js";
 import { closeRuntime } from "./support/runtime.js";
 
 const PRIVATE = "Surprise party";
@@ -146,6 +147,25 @@ describe("a private thread", () => {
     expect(store().privateSessionIds(root)).toContain("named");
     mark(false);
     expect(saved()).toEqual([]);
+  });
+
+  it("finds the times that an earlier version kept with the old words", () => {
+    const file = path.join(home, "older.db");
+    const input = ingestInputSchema.parse({ ctxfile_ingest_schema: "2", source: { harness: "codex" }, session: { summary: "Fixed the build.", thread: PRIVATE } });
+    const times = [1_000, 2_000, 3_000];
+    const before = new IngestStore(file);
+    const ids = times.map((at) => before.ingest(root, input, at));
+    before.setThreadPrivate(root, ids[0]!.threadId!, true);
+    before.close();
+    const db = new Database(file);
+    db.exec("DROP TABLE unnamed_saves; DROP TABLE removed_saves");
+    db.close();
+    const now = new IngestStore(file);
+    const saved = () => now.unnamedPrivateSaves(root).map(({ at }) => at);
+    expect(saved()).toEqual(times);
+    expect(now.remove(root, ids[0]!.id)).toBe(true);
+    expect(saved()).toEqual(times);
+    now.close();
   });
 
   it("counts the last chat before a save when none was going on, and any that doesn't say when it began", () => {

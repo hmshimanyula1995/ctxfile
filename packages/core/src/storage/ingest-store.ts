@@ -6,7 +6,7 @@ import { ingestSessionId, isUnnamed, type UnnamedSave } from "../ingest.js";
 import { MEMORY_SCHEMA_VERSION } from "../memory.js";
 import { redactContent } from "../redact.js";
 import { UserError } from "../user-error.js";
-import type { LocalBlobSource, SyncEntry } from "../sync/client.js";
+import { DAMAGED, type LocalBlobSource, type SyncEntry } from "../sync/client.js";
 import {
   parseSyncPayload,
   threadNameOf,
@@ -351,6 +351,7 @@ export class IngestStore {
   /** Idempotent v2 migration: column-presence checks, never version guesses,
       so a v1 database upgrades in place and a v2 one is untouched. */
   private migrate(): void {
+    const hadTimes = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'unnamed_saves'").get() !== undefined;
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS ingest_sessions (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -485,7 +486,16 @@ export class IngestStore {
         PRIMARY KEY (root, blob_id)
       );
     `);
+    if (!hadTimes) this.recallTimes();
     this.db.exec("PRAGMA user_version = 5;");
+  }
+
+  /** Earlier versions kept the times of saves only with their old texts. */
+  private recallTimes(): void {
+    const rows = this.db.prepare("SELECT id, session_id, history FROM ingest_sessions WHERE session_id LIKE 'sha-%' AND history != '[]'").all() as (Pick<Row, "id" | "session_id"> & { history: string })[];
+    for (const { id, session_id, history } of rows) {
+      for (const at of parseHistory(history).map(({ updatedAt }) => Date.parse(updatedAt))) if (!Number.isNaN(at)) this.noteUnnamed(id, session_id, at);
+    }
   }
 
   /** For the handoff counters: a thread was resumed by `harness`. Records which
@@ -985,8 +995,8 @@ export class IngestStore {
           this.db.prepare("DELETE FROM ingest_sessions WHERE id = ?").run(id);
           return true;
         }
-        this.db.prepare("UPDATE ingest_sessions SET deleted = 1, updated_at = ? WHERE id = ?").run(clockAfter(row.updated_at, now, true), id);
         this.eraseText(id);
+        this.db.prepare("UPDATE ingest_sessions SET deleted = 1, updated_at = ? WHERE id = ?").run(clockAfter(row.updated_at, now, true), id);
         return true;
       })
       .immediate();
@@ -1000,6 +1010,7 @@ export class IngestStore {
       .prepare(
         `INSERT OR IGNORE INTO removed_saves (harness, session_id, thread_id, at)
          SELECT harness, session_id, thread_id, ingested_at FROM ingest_sessions WHERE id = $id AND thread_id IS NOT NULL
+         UNION SELECT harness, session_id, thread_id, updated_at FROM ingest_sessions WHERE id = $id AND thread_id IS NOT NULL AND deleted = 0
          UNION SELECT s.harness, s.session_id, s.thread_id, u.at FROM unnamed_saves u JOIN ingest_sessions s ON s.id = u.session WHERE s.id = $id AND s.thread_id IS NOT NULL`
       )
       .run({ id });
@@ -1172,7 +1183,11 @@ export class IngestStore {
       apply: async (entries) => this.importSyncEntries(root, entries),
       classify: (payload) => {
         const kind = syncPayloadKind(payload);
-        return { known: kind !== null && (SYNC_PAYLOAD_KINDS as readonly string[]).includes(kind), kind };
+        if (kind === null || !(SYNC_PAYLOAD_KINDS as readonly string[]).includes(kind)) return { known: false, kind };
+        const value = parseSyncPayload(payload);
+        if (!value) return { known: false, kind: DAMAGED + kind };
+        const title = value.kind === "thread" ? null : threadNameOf(value);
+        return { known: true, kind, ...(title === null ? {} : { within: `thread:${title.toLowerCase()}` }) };
       },
       skipped: async () => this.skippedBlobs(),
       recordSkipped: async (entries) => this.recordSkippedBlobs(entries),

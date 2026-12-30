@@ -14,6 +14,7 @@ import {
   type MemoryInput,
   type MemorySyncPayload,
   type SessionSyncPayload,
+  type SyncBlobMeta,
   type SyncPayload,
   type TaskRecord,
   type TaskSyncPayload,
@@ -184,15 +185,15 @@ export function writeSession(
 ): Promise<WrittenSession> {
   return withVaultLock(vault.id, async () => {
     const open: OpenVault = { db, vault, dataKey: unwrapDataKey(keyring, vault) };
-    const named = storedThreadTitle(input.thread_title ?? "");
-    if (named) await upsertThreadBlob(open, named, now, true);
-    for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt += 1) {
-      const written = await tryWriteSession(open, input, now);
-      if (!written) continue;
-      if (written.threadTitle) await upsertThreadBlob(open, written.threadTitle, now);
-      return written;
-    }
-    throw new Error("the session kept changing on another device; nothing was saved, try again");
+    return inItsThread(open, storedThreadTitle(input.thread_title ?? ""), now, async () => {
+      for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt += 1) {
+        const written = await tryWriteSession(open, input, now);
+        if (!written) continue;
+        if (written.threadTitle) await upsertThreadBlob(open, written.threadTitle, now);
+        return written;
+      }
+      throw new Error("the session kept changing on another device; nothing was saved, try again");
+    });
   });
 }
 
@@ -321,9 +322,8 @@ async function tryWriteSession(open: OpenVault, input: WriteSessionInput, now: n
 
 /** Creates a thread's record or notes that it was used. Should devices keep
     changing it meanwhile, theirs stands: the thread is also known by its sessions.
-    What goes into a new thread waits for its record (`onlyNew`): a thread without
-    one could be made private on a device, and nobody else would hear of it. */
-async function upsertThreadBlob({ db, vault, dataKey }: OpenVault, title: string, now: number, onlyNew = false): Promise<void> {
+    With `onlyNew` a thread that is there stays as it is. Says which version it stored, if any. */
+async function upsertThreadBlob({ db, vault, dataKey }: OpenVault, title: string, now: number, onlyNew = false): Promise<SyncBlobMeta | null> {
   const blobId = await deriveBlobId(dataKey, `thread:${title.toLowerCase()}`);
   for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt += 1) {
     let payload: ThreadSyncPayload = {
@@ -336,7 +336,7 @@ async function upsertThreadBlob({ db, vault, dataKey }: OpenVault, title: string
       deleted: false,
     };
     const existing = db.getBlob(vault.id, blobId);
-    if (existing && onlyNew) return;
+    if (existing && onlyNew) return null;
     if (existing) {
       try {
         const prior = parseSyncPayload(await decryptBlob(dataKey, existing.data, blobId));
@@ -350,12 +350,26 @@ async function upsertThreadBlob({ db, vault, dataKey }: OpenVault, title: string
     const data = await encryptBlob(dataKey, textEncoder.encode(JSON.stringify(payload)), blobId);
     const meta = { id: blobId, version: payload.last_active, deleted: false };
     try {
-      if (db.putBlobIf(vault.id, blobId, meta, data, existing?.meta.version ?? null) !== "conflict") return;
+      const result = db.putBlobIf(vault.id, blobId, meta, data, existing?.meta.version ?? null);
+      if (result !== "conflict") return result === "stored" ? meta : null;
     } catch (error) {
       // What belongs to the thread is stored by now, and to say that it isn't would have it sent again.
-      if (existing && error instanceof VaultFull) return;
+      if (existing && error instanceof VaultFull) return null;
       throw error;
     }
+  }
+  return null;
+}
+
+/** Stores something in a thread that may be new. The thread's record goes first: one without it could be made private on
+    a device, and nobody else would hear of it. When the rest can't be stored, no empty thread stays behind. */
+async function inItsThread<T>(open: OpenVault, title: string, now: number, store: () => Promise<T>): Promise<T> {
+  const made = title === "" ? null : await upsertThreadBlob(open, title, now, true);
+  try {
+    return await store();
+  } catch (error) {
+    if (made) open.db.dropBlob(open.vault.id, made.id, made.version);
+    throw error;
   }
 }
 
@@ -526,7 +540,10 @@ export async function writeTask(
   return result === "stored";
 }
 
-/** Creates (or touches) the thread a relay-posted task belongs to. */
-export async function touchThread(db: RelayDb, keyring: KeyProvider, vault: VaultRow, title: string, now: number, onlyNew = false): Promise<void> {
-  await upsertThreadBlob({ db, vault, dataKey: unwrapDataKey(keyring, vault) }, title, now, onlyNew);
+/** Stores something in a thread, which is created for it or noted as used. */
+export async function storeInThread<T>(db: RelayDb, keyring: KeyProvider, vault: VaultRow, title: string, now: number, store: () => Promise<T>): Promise<T> {
+  const open = { db, vault, dataKey: unwrapDataKey(keyring, vault) };
+  const result = await inItsThread(open, title, now, store);
+  await upsertThreadBlob(open, title, now);
+  return result;
 }

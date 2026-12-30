@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ingestInputSchema } from "../src/ingest.js";
 import { IngestStore } from "../src/storage/ingest-store.js";
 import { RecordTooLargeError, RelayBusyError, SyncClient, VaultFullError } from "../src/sync/client.js";
-import { decryptBlob, deriveBlobId } from "../src/sync/crypto.js";
+import { decryptBlob, deriveBlobId, encryptBlob } from "../src/sync/crypto.js";
 import { HttpRelayStore } from "../src/sync/http-relay.js";
 import { TestRelay } from "./support/relay.js";
 
@@ -48,6 +48,18 @@ describe("a record in the vault that can't be read", () => {
     save("b");
     expect(await sync()).toMatchObject({ unreadable: 1, applied: 0 });
     expect(await readable("session:claude:b")).toBe(true);
+    const before = relay.gets;
+    expect(await sync()).toEqual({ pushed: 0, applied: 0, conflicts: 0 });
+    expect(relay.gets).toBe(before);
+  });
+
+  it("is fetched only once also when just something in it is missing", async () => {
+    save("a");
+    await sync();
+    const id = await deriveBlobId(key, "session:claude:broken");
+    const data = await encryptBlob(key, new TextEncoder().encode(JSON.stringify({ kind: "session", harness: "claude" })), id);
+    relay.blobs.set(id, { meta: { id, version: 9_000, deleted: false }, data });
+    expect(await sync()).toMatchObject({ unreadable: 1, applied: 0 });
     const before = relay.gets;
     expect(await sync()).toEqual({ pushed: 0, applied: 0, conflicts: 0 });
     expect(relay.gets).toBe(before);
@@ -134,6 +146,20 @@ describe("a full vault", () => {
     expect([relay.blobs.has(thread), relay.blobs.has(session)]).toEqual([false, false]);
     relay.beforePut = () => undefined;
     expect(await sync()).toEqual({ pushed: 2, applied: 0, conflicts: 0 });
+    expect([relay.blobs.has(thread), relay.blobs.has(session)]).toEqual([true, true]);
+  });
+
+  it("gets no session of a thread that began while the threads went out, before that thread", async () => {
+    save("first");
+    let isNew = true;
+    relay.beforePut = () => {
+      if (isNew) save("late", "Late");
+      isNew = false;
+    };
+    await sync();
+    const [thread, session] = [await deriveBlobId(key, "thread:late"), await deriveBlobId(key, "session:claude:late")];
+    expect([relay.blobs.has(thread), relay.blobs.has(session)]).toEqual([false, false]);
+    await sync();
     expect([relay.blobs.has(thread), relay.blobs.has(session)]).toEqual([true, true]);
   });
 

@@ -170,18 +170,37 @@ describe("a vault", () => {
     desk.close();
   });
 
+  it("that is full still takes what is small, and changes of it even longer", async () => {
+    const [big, small] = ["a".repeat(32), "b".repeat(32)];
+    expect((await put(big, 1, 99_800)).status).toBe(200);
+    expect((await put(small, 1, 5_000)).status).toBe(507);
+    // The record of a thread, for example, and then its private mark.
+    expect((await put(small, 1, 300)).status).toBe(200);
+    let n = 0;
+    while (n < 20 && (await put(n.toString(16).padStart(32, "c"), 1, 390)).status === 200) n += 1;
+    expect(n).toBe(9);
+    expect((await put(small, 2, 311)).status).toBe(200);
+    expect((await put(big, 2, 99_811)).status).toBe(200);
+    // Not without end, though.
+    let size = 311;
+    while (size < 20_000 && (await put(small, size, size + 500)).status === 200) size += 500;
+    expect(size).toBeLessThan(8_000);
+  });
+
   it("never holds a session of a thread that it has no record of", async () => {
     const row = ctx.db.getVault(vault.vaultId)!;
     const record = await deriveBlobId(unwrapDataKey(ctx.keyring, row), "thread:new");
     const outcomes = new Set<string>();
+    expect((await put(ID, 1, 10)).status).toBe(200);
     for (let room = 100; room <= 2_000; room += 100) {
       for (const { id } of ctx.db.listBlobs(row.id)) ctx.db.db.prepare("DELETE FROM blobs WHERE vault_id = ? AND id = ?").run(row.id, id);
-      ctx.db.db.prepare("UPDATE vaults SET stored_bytes = 0 WHERE id = ?").run(row.id);
-      expect((await put(ID, 1, 100_000 - 200 - room)).status).toBe(200);
+      ctx.db.db.prepare("UPDATE vaults SET stored_bytes = ? WHERE id = ?").run(106_250 - room, row.id);
       const input = { harness: "claude", session_id: "s", door: "save_session" as const, summary: "s", key_decisions: [], files_touched: [], open_items: [], gotchas: [], artifacts: [], handoff: false, thread_title: "New" };
       const saved = await writeSession(ctx.db, ctx.keyring, row, input).then(() => true, () => false);
       expect((await loadView(ctx.db, ctx.keyring, row)).sessions).toHaveLength(saved ? 1 : 0);
-      if (saved) expect(ctx.db.getBlob(row.id, record)).not.toBeNull();
+      // Nor an empty thread for what couldn't be saved.
+      expect(ctx.db.getBlob(row.id, record) !== null).toBe(saved);
+      if (!saved) expect(ctx.db.db.prepare("SELECT stored_bytes FROM vaults WHERE id = ?").get(row.id)).toEqual({ stored_bytes: 106_250 - room });
       outcomes.add(String(saved));
     }
     expect(outcomes.size).toBe(2);

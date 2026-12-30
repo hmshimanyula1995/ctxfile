@@ -1,7 +1,8 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
-import type Database from "better-sqlite3";
+import Database from "better-sqlite3";
 import type { ContextObject } from "../engine/types.js";
+import { isWithin, realPath } from "../paths.js";
 import { dataFolders } from "../permissions.js";
 import { openDatabase } from "./database.js";
 
@@ -60,12 +61,9 @@ export class SnapshotCache {
   forget(root?: string): void {
     // Also when another ctxfile keeps the file from being made smaller, what was deleted is written over.
     this.db.pragma("secure_delete = ON");
-    const { changes } =
-      root === undefined
-        ? this.db.prepare("DELETE FROM snapshots").run()
-        : // "/" ends with what stands between the names already.
-          this.db.prepare("DELETE FROM snapshots WHERE root = $root OR substr($root, 1, length(rtrim(root, $sep)) + 1) = rtrim(root, $sep) || $sep").run({ root, sep: path.sep });
-    if (changes > 0) this.compact();
+    const remove = this.db.prepare("DELETE FROM snapshots WHERE root = ?");
+    const { length } = concerned(this.db, root).map((name) => remove.run(name));
+    if (length > 0) this.compact();
   }
 
   private compact(): void {
@@ -140,9 +138,29 @@ export function forgetSnapshots(cacheDir: string, root?: string, homedir?: strin
   for (const folder of new Set([cacheDir, ...dataFolders(homedir)])) forgetIn(folder, root);
 }
 
+/** The projects in this file whose snapshots can hold something of `root`, whatever way they were opened by. */
+function concerned(db: Database.Database, root?: string): string[] {
+  const names = (db.prepare("SELECT DISTINCT root FROM snapshots").all() as { root: string }[]).map((row) => row.root);
+  return names.filter((name) => root === undefined || name === root || isWithin(realPath(root), realPath(name)));
+}
+
+/** Whether there is something to delete. Only looks: the folder may be used for something else by now, with a file of the same name. */
+function hasSome(file: string, root?: string): boolean {
+  let db: Database.Database | undefined;
+  try {
+    db = new Database(file, { readonly: true, fileMustExist: true });
+    const columns = (db.pragma("table_info(snapshots)") as { name: string }[]).map(({ name }) => name);
+    return ["root", "created_at", "json"].every((name) => columns.includes(name)) && concerned(db, root).length > 0;
+  } catch {
+    return false;
+  } finally {
+    db?.close();
+  }
+}
+
 function forgetIn(folder: string, root?: string): void {
   const file = path.join(folder, "cache.db");
-  if (!existsSync(file)) return;
+  if (!existsSync(file) || !hasSome(file, root)) return;
   try {
     const cache = new SnapshotCache(file);
     try {

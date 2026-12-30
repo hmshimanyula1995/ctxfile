@@ -201,6 +201,26 @@ describe("the private mark of a thread", () => {
     expect(a.isPrivate("Plan")).toBe(true);
   });
 
+  it("is possible for a thread whose record nobody can read, so a new computer takes nothing of it", async () => {
+    const [a] = (await sharedBy("a")) as [Computer];
+    a.save("Work", "other", 2_000);
+    await a.sync();
+    const id = await deriveBlobId(key, "thread:plan");
+    const lost = [
+      () => olderBuildWrites("thread:plan", 9_000, { kind: "thread", private: true }),
+      async () => void relay.blobs.set(id, { meta: { id, version: 9_001, deleted: false }, data: new Uint8Array([1, 2, 3]) }),
+    ];
+    for (const [n, lose] of lost.entries()) {
+      await lose();
+      const c = computer(`c${n}`);
+      expect(await c.sync()).toMatchObject({ unreadable: 2 });
+      // Neither later, when it is known that there is no use in reading that record again.
+      await c.sync();
+      expect(c.sessions()).toEqual(["other"]);
+      expect(c.store.listThreads(root).map(({ title }) => title)).toEqual(["Work"]);
+    }
+  });
+
   it("is not overwritten by a computer that read the relay before it arrived", async () => {
     const [a, b] = (await sharedBy("a", "b")) as [Computer, Computer];
     a.mark("Plan", true, 2_000);

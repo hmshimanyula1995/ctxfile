@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
@@ -121,6 +121,33 @@ describe("SnapshotCache", () => {
     expect([statSync(target).mode & 0o777, readFileSync(target, "utf8")]).toEqual([0o644, ""]);
     expect(existsSync(path.join(folder, "new"))).toBe(false);
     rmSync(folder, { recursive: true, force: true });
+  });
+
+  it("leaves a file alone that only has the same name", () => {
+    const folder = mkdtempSync(path.join(os.tmpdir(), "cb-cache-other-"));
+    const file = path.join(folder, "cache.db");
+    const theirs = new Database(file);
+    theirs.exec("CREATE TABLE snapshots (root TEXT, picture BLOB); INSERT INTO snapshots VALUES ('/work', 'x')");
+    theirs.close();
+    if (process.platform !== "win32") chmodSync(file, 0o644);
+    const before = [readFileSync(file, "latin1"), statSync(file).mode];
+    forgetSnapshots(folder, "/work");
+    forgetSnapshots(folder);
+    expect([readFileSync(file, "latin1"), statSync(file).mode]).toEqual(before);
+    writeFileSync(file, "no database at all");
+    forgetSnapshots(folder);
+    expect(readFileSync(file, "utf8")).toBe("no database at all");
+    rmSync(folder, { recursive: true, force: true });
+  });
+
+  it.skipIf(process.platform === "win32")("goes whatever way the project was opened by", () => {
+    const work = realpathSync(mkdtempSync(path.join(os.tmpdir(), "cb-cache-way-")));
+    mkdirSync(path.join(work, "shop", "till"), { recursive: true });
+    symlinkSync(path.join(work, "shop"), path.join(work, "alias"));
+    for (const name of ["alias", "alias/till", "shop", "other"]) cache.save(path.join(work, name), makeContext(path.join(work, name), "the velvet plan"));
+    cache.forget(path.join(work, "shop", "till"));
+    expect(["alias", "alias/till", "shop", "other"].filter((name) => cache.latest(path.join(work, name), 60_000))).toEqual(["other"]);
+    rmSync(work, { recursive: true, force: true });
   });
 
   it("goes from every place where ctxfile keeps data", () => {

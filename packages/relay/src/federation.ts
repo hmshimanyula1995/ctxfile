@@ -307,20 +307,25 @@ export async function redeemFederatedGrant(options: RedeemOptions): Promise<Rede
 
   const thread = storedThreadTitle(doc.thread_title);
   const partner = partnerOf(open, issuerUrl, doc, thread);
+  // The thread first: a session without one could be made private on a device, and nobody else would hear of it.
+  const records = (payloads as unknown[]).map((raw) => readRecord(raw, thread)).sort((a, b) => Number(b?.kind === "thread") - Number(a?.kind === "thread"));
   let imported = 0;
   let skipped = 0;
-  for (const raw of payloads as unknown[]) {
-    const record = readRecord(raw, thread);
-    if (!record) skipped += 1;
-    else if (record.kind === "thread" ? await importThread(open, record, partner.source) : await importSession(open, record, partner)) imported += 1;
+  try {
+    for (const record of records) {
+      if (!record) skipped += 1;
+      else if (record.kind === "thread" ? await importThread(open, record, partner.source) : await importSession(open, record, partner)) imported += 1;
+    }
+  } finally {
+    // Also when the vault was full in the middle of it.
+    options.db.audit({
+      vaultId: vault.id,
+      actor: `org:${doc.issuer_org}`,
+      action: "federation.import",
+      detail: { gid: doc.gid, thread, imported, skipped },
+      orgId: options.org.orgId,
+    });
   }
-  options.db.audit({
-    vaultId: vault.id,
-    actor: `org:${doc.issuer_org}`,
-    action: "federation.import",
-    detail: { gid: doc.gid, thread, imported, skipped },
-    orgId: options.org.orgId,
-  });
   return { thread, imported, skipped };
 }
 

@@ -108,8 +108,8 @@ describe("fileConnector", () => {
     mkdirSync(path.join(dir, ".git", "info"), { recursive: true });
     const exclude = path.join(dir, ".git", "info", "exclude");
     writeFileSync(exclude, "/packages/app/local.txt\n/kept.txt\n/top.txt\n");
-    const read = async () => {
-      const { keyFiles } = await fileConnector.snapshot({ config: loadConfig({ root: app, env: {} }), budget: new TokenBudget(50_000) });
+    const read = async (root = app) => {
+      const { keyFiles } = await fileConnector.snapshot({ config: loadConfig({ root, env: {} }), budget: new TokenBudget(50_000) });
       return keyFiles!.map((file) => file.path).sort();
     };
     expect(await read()).toEqual(["a.local", "deep/top.txt", "kept.txt"]);
@@ -123,6 +123,29 @@ describe("fileConnector", () => {
     const inGit = execFileSync("git", ["ls-files", "--others", "--exclude-standard", "."], { cwd: app, encoding: "utf8" }).trim().split("\n").sort();
     expect(inGit).toEqual(["a.local", "deep/top.txt", "local.txt"]);
     expect(await read()).toEqual(inGit);
+    // The same through a link to the folder.
+    if (process.platform === "win32") return;
+    const alias = path.join(os.tmpdir(), `cb-files-alias-${path.basename(dir)}`);
+    symlinkSync(app, alias);
+    try {
+      expect(await read(alias)).toEqual(inGit);
+    } finally {
+      rmSync(alias);
+    }
+  });
+
+  it("tells names apart by their case where git does", async () => {
+    execFileSync("git", ["init", "-q"], { cwd: dir });
+    mkdirSync(path.join(dir, "sub"));
+    writeFileSync(path.join(dir, ".gitignore"), "*.txt\n");
+    writeFileSync(path.join(dir, "sub", ".gitignore"), "!PUBLIC.txt\n");
+    writeFileSync(path.join(dir, "sub", "public.txt"), "x");
+    for (const ignorecase of ["false", "true"]) {
+      execFileSync("git", ["config", "core.ignorecase", ignorecase], { cwd: dir });
+      const inGit = execFileSync("git", ["ls-files", "--others", "--exclude-standard", "sub"], { cwd: dir, encoding: "utf8" });
+      expect(inGit.includes("public.txt")).toBe(ignorecase === "true");
+      expect((await snapshot()).keyFiles!.some((file) => file.path === "sub/public.txt")).toBe(ignorecase === "true");
+    }
   });
 
   it.skipIf(process.platform === "win32")("takes no ignore list from where the project's .git leads", async () => {
