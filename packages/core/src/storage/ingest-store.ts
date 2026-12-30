@@ -1140,6 +1140,7 @@ export class IngestStore {
       a decision made meanwhile in another process would be overwritten by
       what was read before it. */
   importSyncEntries(root: string, entries: SyncEntry[]): number {
+    let isTakenBack = false;
     const parsed = entries.flatMap(({ payload, blobId, version }) => {
       const value = parseSyncPayload(payload);
       return value ? [{ payload: value, blobId, version }] : [];
@@ -1151,6 +1152,7 @@ export class IngestStore {
           parsed.flatMap(({ payload }) => (payload.kind === "thread" && payload.private === true && !this.findThread(root, payload.title) ? [payload.title.toLowerCase()] : []))
         );
         const incoming = parsed.filter(({ payload }) => !unheard.has(threadNameOf(payload)?.toLowerCase() ?? ""));
+        isTakenBack = incoming.some(({ payload }) => (payload.kind === "session" && payload.deleted) || (payload.kind === "thread" && payload.private === true));
         let applied = 0;
         // Threads first: a session's ensureThread would otherwise create a bare
         // thread, and its activity would count before what the thread itself says.
@@ -1171,7 +1173,6 @@ export class IngestStore {
         return applied;
       })
       .immediate();
-    const isTakenBack = parsed.some(({ payload }) => (payload.kind === "session" && payload.deleted) || (payload.kind === "thread" && payload.private === true));
     if (changed > 0 && isTakenBack) this.forgetSnapshots(root);
     return changed;
   }

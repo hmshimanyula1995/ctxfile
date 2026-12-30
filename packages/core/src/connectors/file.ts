@@ -169,7 +169,7 @@ async function repositoryOf(root: string, own: string): Promise<{ top: string; w
     const [file, shared] = (await ask(git, "--git-path", "info/exclude", "--git-common-dir")).map((answer) => path.resolve(top, answer)) as [string, string];
     // The file may be no link, and neither may the folder it is in.
     // Git weighs all rules against each other. It fails when they leave the folder in.
-    const asked = ["-c", `core.excludesFile=${own}`, "check-ignore", "--quiet", "--no-index", "--", way];
+    const asked = ["-c", `core.excludesFile=${path.resolve(top, own)}`, "check-ignore", "--quiet", "--no-index", "--", way];
     const isLeftOut = way !== "" && (await git(asked).then(() => true, () => false));
     // Set where the disk makes no difference between them.
     const ignorecase = await git(["config", "--type=bool", "--get", "core.ignorecase"]).then((answer) => answer.trim() === "true", () => false);
@@ -189,7 +189,8 @@ async function gitRules(root: string): Promise<{ rules: IgnoreRules[]; ignorecas
   );
   const repository = await repositoryOf(root, own);
   const ignorecase = repository?.ignorecase ?? true;
-  const everywhere = ignore({ ignorecase }).add(readPatterns(own, statSync) ?? "");
+  // One that isn't named in full counts from the top of the repository.
+  const everywhere = ignore({ ignorecase }).add(readPatterns(path.resolve(repository?.top ?? root, own), statSync) ?? "");
   // Whoever opens a folder that the ones around it leave out wants to work in it all the same.
   if (repository === null || repository.isLeftOut) return { rules: [{ dir: "", patterns: everywhere }], ignorecase };
   const { top, way } = repository;

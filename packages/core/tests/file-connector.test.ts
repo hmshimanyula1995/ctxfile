@@ -84,6 +84,11 @@ describe("fileConnector", () => {
       renameSync(path.join(home, ".gitconfig"), path.join(home, "more.gitconfig"));
       writeFileSync(path.join(home, ".gitconfig"), "[include]\n\tpath = ~/more.gitconfig\n");
       expect(await read()).toEqual(["keys.txt", "shop/shared.local", "x.swp"]);
+      // One that isn't named in full lies in the repository, wherever ctxfile was started.
+      writeFileSync(path.join(home, "more.gitconfig"), "[core]\n\texcludesFile = lists/mine\n");
+      put("lists/mine", "deep/\n*.swp\n");
+      expect(await read()).toEqual(["keys.txt", "shop/shared.local"]);
+      writeFileSync(path.join(home, "more.gitconfig"), "[core]\n\texcludesFile = ~/my-list\n");
       if (process.platform === "win32") return;
       // Git follows a link to the user's own list, and none that the project brings.
       renameSync(path.join(home, "my-list"), path.join(home, "dotfiles-list"));

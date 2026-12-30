@@ -127,7 +127,7 @@ describe("SnapshotCache", () => {
     const folder = mkdtempSync(path.join(os.tmpdir(), "cb-cache-other-"));
     const file = path.join(folder, "cache.db");
     const theirs = new Database(file);
-    theirs.exec("CREATE TABLE snapshots (root TEXT, picture BLOB); INSERT INTO snapshots VALUES ('/work', 'x')");
+    theirs.exec("CREATE TABLE snapshots (id INTEGER, root TEXT, created_at INTEGER, json TEXT, picture BLOB); INSERT INTO snapshots VALUES (1, '/work', 1, '{}', 'x')");
     theirs.close();
     if (process.platform !== "win32") chmodSync(file, 0o644);
     const before = [readFileSync(file, "latin1"), statSync(file).mode];

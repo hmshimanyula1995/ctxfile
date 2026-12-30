@@ -65,6 +65,23 @@ describe("a record in the vault that can't be read", () => {
     expect(relay.gets).toBe(before);
   });
 
+  it("doesn't keep the others out, whatever is missing in it or of the wrong kind", async () => {
+    const put = async (naturalId: string, payload: object) => {
+      const id = await deriveBlobId(key, naturalId);
+      relay.blobs.set(id, { meta: { id, version: 5_000, deleted: false }, data: await encryptBlob(key, new TextEncoder().encode(JSON.stringify(payload)), id) });
+    };
+    const session = { kind: "session", harness: "claude", summary: "s", ingested_at: 5_000, updated_at: 5_000 };
+    await put("session:claude:bare", { ...session, session_id: "bare" });
+    await put("session:claude:odd", { ...session, session_id: "odd", thread_title: "Bare", key_decisions: "none", handoff: "yes", state: 7, revision: null });
+    await put("session:claude:whose", { ...session, session_id: "whose", thread_title: 5 });
+    await put("thread:bare", { kind: "thread", title: "Bare", created_at: 5_000, last_active: 5_000 });
+    await put("memory:m", { kind: "memory", memory_id: "m", category: "fact", text: "Tabs.", created_at: 5_000, updated_at: 5_000 });
+    expect(await sync()).toMatchObject({ applied: 4, unreadable: 1 });
+    expect(store.list(root).map(({ sessionId, threadTitle }) => [sessionId, threadTitle]).sort()).toEqual([["bare", null], ["odd", "Bare"]]);
+    expect(store.listThreads(root)).toMatchObject([{ title: "Bare", status: "active", tags: [] }]);
+    expect(store.memory.list(root).map(({ text, status }) => [text, status])).toEqual([["Tabs.", "pending"]]);
+  });
+
   it("is replaced where this computer has it too", async () => {
     save("a");
     await sync();
@@ -138,14 +155,15 @@ describe("a full vault", () => {
   it("keeps a new thread's sessions here until the vault has the thread", async () => {
     save("first", "New");
     save("other", "Work");
+    store.tasks.freezeThread(root, "New", true, { now: 1_500, via: "cli" });
     const [thread, session] = [await deriveBlobId(key, "thread:new"), await deriveBlobId(key, "session:claude:first")];
     relay.beforePut = (id) => {
       if (id === thread) throw new VaultFullError("this vault is full");
     };
-    expect(await sync()).toEqual({ pushed: 2, applied: 0, conflicts: 0, noRoom: 2 });
+    expect(await sync()).toEqual({ pushed: 2, applied: 0, conflicts: 0, noRoom: 3 });
     expect([relay.blobs.has(thread), relay.blobs.has(session)]).toEqual([false, false]);
     relay.beforePut = () => undefined;
-    expect(await sync()).toEqual({ pushed: 2, applied: 0, conflicts: 0 });
+    expect(await sync()).toEqual({ pushed: 3, applied: 0, conflicts: 0 });
     expect([relay.blobs.has(thread), relay.blobs.has(session)]).toEqual([true, true]);
   });
 

@@ -126,6 +126,20 @@ const NEEDED = {
   memory: { strings: ["memory_id", "category", "text"], numbers: ["created_at", "updated_at"] },
 } as const;
 
+/** What a record gets that lacks something else, or has the wrong kind of value there. */
+const USUAL: Record<keyof typeof NEEDED, Record<string, string | number | boolean | null | []>> = {
+  session: {
+    harness_version: null, door: "ingest_context", started_at: null, ended_at: null, key_decisions: [], files_touched: [], open_items: [], continues_from: null,
+    handoff: false, state: null, gotchas: [], artifacts: [], suggested_first_prompt: null, revision: 1, deleted: false,
+  },
+  thread: { status: "active", tags: [], deleted: false },
+  memory: { scope: "project", verbatim: false, origin: "inferred", date: null, project: null, status: "pending", sources: [], seen_count: 1, deleted: false },
+};
+
+/** A value like the usual one; where that is null, a text is as well. */
+const isLike = (value: unknown, usual: unknown): boolean =>
+  usual === null ? value === null || typeof value === "string" : Array.isArray(usual) ? Array.isArray(value) : typeof value === typeof usual;
+
 /** The latest time a date can hold. */
 const MAX_TIME = 8.64e15;
 
@@ -159,6 +173,10 @@ export function parseSyncPayload(payload: Uint8Array): SyncPayload | null {
     const record = { ...parsed } as Record<string, unknown>;
     // That a thread is private counts, whatever else is wrong with its record.
     if (kind === "thread" && record.private === true) for (const name of NEEDED.thread.numbers) if (!isTime(record[name])) record[name] = 0;
+    for (const [name, usual] of Object.entries(USUAL[kind])) if (!isLike(record[name], usual)) record[name] = usual;
+    // Whose thread can't be told may be of a private one.
+    if (kind === "session") record.thread_title ??= null;
+    if (kind === "session" && !isLike(record.thread_title, null)) return null;
     return hasNeeded(record, NEEDED[kind]) ? (record as unknown as SyncPayload) : null;
   } catch {
     return null;

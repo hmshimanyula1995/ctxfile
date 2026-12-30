@@ -259,8 +259,11 @@ export function chatsOfUnnamedSaves(chats: SessionDigest[], saves: UnnamedSave[]
     const begun = chats.filter(({ source, startedAt }) => source === harness && time(startedAt, 0) <= at);
     const lastWords = ({ lastActiveAt }: SessionDigest): number => time(lastActiveAt, Infinity);
     const goingOn = begun.filter((chat) => lastWords(chat) >= at - QUIET_MS);
-    const [last] = begun.sort((a, b) => lastWords(b) - lastWords(a));
-    for (const { sessionId } of goingOn.length > 0 ? goingOn : last ? [last] : []) found.add(sessionId);
+    for (const { sessionId } of goingOn) found.add(sessionId);
+    // One that doesn't say when it began can be from after the save, so the last chat before it counts as well.
+    if (goingOn.some(({ startedAt }) => time(startedAt, 0) > 0)) continue;
+    const [last] = begun.filter((chat) => !goingOn.includes(chat)).sort((a, b) => lastWords(b) - lastWords(a));
+    if (last) found.add(last.sessionId);
   }
   return found;
 }

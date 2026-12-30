@@ -53,7 +53,7 @@ import {
 } from "ctxfile";
 import { z } from "zod";
 import type { KeyProvider } from "./keyring.js";
-import { MANAGE_SCOPE, type RelayDb, type VaultRow } from "./store.js";
+import { MANAGE_SCOPE, VaultFull, type RelayDb, type VaultRow } from "./store.js";
 import {
   inThread,
   loadView,
@@ -341,6 +341,7 @@ export function createVaultMcpServer(options: VaultServerOptions): McpServer {
         harness,
       });
       // Grants stay thread-scoped: their directives are not promoted to vault-wide memory.
+      let isFull = false;
       const directives =
         !grant && session.user_directives && session.user_directives.length > 0
           ? await writeMemories(db, keyring, vault, {
@@ -349,7 +350,12 @@ export function createVaultMcpServer(options: VaultServerOptions): McpServer {
               scope: "project",
               complete: true,
               entries: session.user_directives.map((text) => ({ category: "instruction", text, verbatim: true, origin: "stored", date: null })),
-            }, now)
+            }, now).catch((error: unknown) => {
+              // The session is stored by now, and to say that it isn't would have it saved twice.
+              if (!(error instanceof VaultFull)) throw error;
+              isFull = true;
+              return null;
+            })
           : null;
       const text = [
         // B4 parity with the local server: auto saves lead with the
@@ -361,6 +367,7 @@ export function createVaultMcpServer(options: VaultServerOptions): McpServer {
           : null,
         session.handoff === true ? "Handoff package stored." : null,
         directives ? describeDirectives(directives) : null,
+        isFull ? "The vault is full, so not all of the user's instructions in this save were kept. Tell the user." : null,
         thread
           ? `Saved session ${result.sessionId} (rev ${result.revision}) to thread "${thread}" in the vault.`
           : `Saved session ${result.sessionId} (rev ${result.revision}) to the vault.`,

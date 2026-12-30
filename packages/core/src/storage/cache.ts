@@ -1,10 +1,10 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
-import Database from "better-sqlite3";
+import type Database from "better-sqlite3";
 import type { ContextObject } from "../engine/types.js";
 import { isWithin, realPath } from "../paths.js";
 import { dataFolders } from "../permissions.js";
-import { openDatabase } from "./database.js";
+import { lookInto, openDatabase } from "./database.js";
 
 /** As many as the dashboard shows of a project. */
 const KEPT = 20;
@@ -144,17 +144,18 @@ function concerned(db: Database.Database, root?: string): string[] {
   return names.filter((name) => root === undefined || name === root || isWithin(realPath(root), realPath(name)));
 }
 
-/** Whether there is something to delete. Only looks: the folder may be used for something else by now, with a file of the same name. */
+/** All that a snapshot has ever been kept with, the last two only since later versions. */
+const COLUMNS = ["id", "root", "created_at", "json", "agent_id", "config_fp"];
+
+/** Whether this is ctxfile's own file, and there is something to delete. */
 function hasSome(file: string, root?: string): boolean {
-  let db: Database.Database | undefined;
   try {
-    db = new Database(file, { readonly: true, fileMustExist: true });
-    const columns = (db.pragma("table_info(snapshots)") as { name: string }[]).map(({ name }) => name);
-    return ["root", "created_at", "json"].every((name) => columns.includes(name)) && concerned(db, root).length > 0;
+    return lookInto(file, (db, columns) => {
+      const found = columns("snapshots");
+      return COLUMNS.slice(0, 4).every((name) => found.includes(name)) && found.every((name) => COLUMNS.includes(name)) && concerned(db, root).length > 0;
+    });
   } catch {
     return false;
-  } finally {
-    db?.close();
   }
 }
 

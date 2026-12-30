@@ -3,6 +3,7 @@ import path from "node:path";
 import type { ResolvedConfig } from "./config.js";
 import type { UnnamedSave } from "./ingest.js";
 import { dataFoldersBelow } from "./permissions.js";
+import { lookInto } from "./storage/database.js";
 import { IngestStore } from "./storage/ingest-store.js";
 
 /** What was saved into private threads, by which the chats it came from are kept back. */
@@ -15,10 +16,16 @@ export interface Saved {
 
 export const privateIn = (store: IngestStore, root: string): Saved => ({ ids: store.privateSessionIds(root), unnamed: store.unnamedPrivateSaves(root) });
 
+/** Whether a database is ctxfile's own, by what every version of it has kept. Fails when it is damaged: then it can be. */
+function isOwn(file: string): boolean {
+  const found = lookInto(file, (_db, columns) => columns("ingest_sessions"));
+  return ["root", "harness", "session_id", "reported_by", "key_decisions", "files_touched", "ingested_at"].every((name) => found.includes(name));
+}
+
 /** The same from a data folder. Fails when it can't be read, so that nothing is given out by mistake. */
 export function privateAt(data: string, root: string): Saved {
   const file = path.join(data, "ingest.db");
-  if (!existsSync(file)) return { ids: [], unnamed: [] };
+  if (!existsSync(file) || !isOwn(file)) return { ids: [], unnamed: [] };
   const store = new IngestStore(file);
   try {
     return privateIn(store, root);

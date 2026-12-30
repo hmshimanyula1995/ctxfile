@@ -41,6 +41,17 @@ export function openDatabase(file: string, options?: Database.Options): Database
   return new Database(file, options);
 }
 
+/** Reads something from a database without changing anything. A folder of ctxfile may be used for something else by now, with a
+    file of the same name. */
+export function lookInto<T>(file: string, look: (db: Database.Database, columns: (table: string) => string[]) => T): T {
+  const db = new Database(file, { readonly: true, fileMustExist: true });
+  try {
+    return look(db, (table) => (db.prepare("SELECT name FROM pragma_table_info(?)").all(table) as { name: string }[]).map(({ name }) => name));
+  } finally {
+    db.close();
+  }
+}
+
 /**
  * Prepares a connection for a store and creates or upgrades its tables. No
  * other program can do so at the same time: AI tools often start together, and

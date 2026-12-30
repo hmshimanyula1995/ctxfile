@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -10,6 +10,7 @@ import { loadConfig } from "../src/config.js";
 import { createSnapshotService } from "../src/engine/service.js";
 import { chatsOfUnnamedSaves, ingestInputSchema } from "../src/ingest.js";
 import { allowSettings, setSessionSources, settingsRequest } from "../src/permissions.js";
+import { privateAt } from "../src/private-chats.js";
 import { createRuntime, type Runtime } from "../src/runtime.js";
 import { createServerForRuntime } from "../src/server.js";
 import { IngestStore } from "../src/storage/ingest-store.js";
@@ -149,6 +150,22 @@ describe("a private thread", () => {
     expect(saved()).toEqual([]);
   });
 
+  it("isn't looked for in a file of another program that has the same name", () => {
+    const folder = path.join(home, "theirs");
+    mkdirSync(folder);
+    const file = path.join(folder, "ingest.db");
+    const db = new Database(file);
+    db.exec("CREATE TABLE ingest_sessions (root TEXT, session_id TEXT)");
+    db.close();
+    const before = readFileSync(file, "latin1");
+    expect(privateAt(folder, root)).toEqual({ ids: [], unnamed: [] });
+    expect(readFileSync(file, "latin1")).toBe(before);
+    // One that is damaged is something else: it can hold private threads.
+    writeFileSync(file, "no database any more");
+    expect(() => privateAt(folder, root)).toThrow();
+    expect(readFileSync(file, "utf8")).toBe("no database any more");
+  });
+
   it("finds the times that an earlier version kept with the old words", () => {
     const file = path.join(home, "older.db");
     const input = ingestInputSchema.parse({ ctxfile_ingest_schema: "2", source: { harness: "codex" }, session: { summary: "Fixed the build.", thread: PRIVATE } });
@@ -174,6 +191,11 @@ describe("a private thread", () => {
     expect(found([chat("old", "2026-01-01T08:00:00Z", "2026-01-01T09:00:00Z"), chat("last", "2026-01-02T08:00:00Z", "2026-01-02T09:00:00Z")])).toEqual(["last"]);
     expect(found([chat("unknown", null, "2026-01-05T09:00:00Z"), chat("later", "2026-01-03T08:00:00Z", null)])).toEqual(["unknown"]);
     expect(found([])).toEqual([]);
+    // A new one that could have been going on doesn't bring the last one back.
+    const last = chat("last", null, "2026-01-02T11:00:00Z");
+    expect(found([last])).toEqual(["last"]);
+    expect(found([last, chat("new", null, "2026-01-02T13:00:00Z")]).sort()).toEqual(["last", "new"]);
+    expect(found([last, chat("sure", "2026-01-02T11:30:00Z", "2026-01-02T13:00:00Z")])).toEqual(["sure"]);
   });
 
   it("leaves out every chat when ctxfile can't tell which are private", async () => {

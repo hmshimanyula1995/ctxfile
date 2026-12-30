@@ -39,18 +39,23 @@ const ask = (token: string, method: string, route: string, body?: unknown, heade
 const data = (bytes: number) => Buffer.alloc(bytes).toString("base64");
 const put = (id: string, version: unknown, bytes: number) => ask(vault.token, "PUT", `/v1/blobs/${id}`, { version, data_b64: data(bytes) });
 
-/** What an app sees with this token, and why it may not look at tasks. */
-async function listed(token: string): Promise<{ tools: string[]; refusal: string | null }> {
+async function connected<T>(token: string, work: (client: Client) => Promise<T>): Promise<T> {
   const client = new Client({ name: "chat", version: "1" });
   await client.connect(new StreamableHTTPClientTransport(new URL(`${relay.publicUrl}/mcp`), { requestInit: { headers: { authorization: `Bearer ${token}` } } }));
   try {
-    const tools = (await client.listTools()).tools.map(({ name }) => name);
-    const answer = await client.callTool({ name: "list_tasks", arguments: {} });
-    return { tools, refusal: answer.isError ? JSON.stringify(answer.content) : null };
+    return await work(client);
   } finally {
     await client.close();
   }
 }
+
+/** What an app sees with this token, and why it may not look at tasks. */
+const listed = (token: string): Promise<{ tools: string[]; refusal: string | null }> =>
+  connected(token, async (client) => {
+    const tools = (await client.listTools()).tools.map(({ name }) => name);
+    const answer = await client.callTool({ name: "list_tasks", arguments: {} });
+    return { tools, refusal: answer.isError ? JSON.stringify(answer.content) : null };
+  });
 
 describe("a token made for a chat app", () => {
   it("reads and saves, and can't take the vault away from its owner", async () => {
@@ -185,6 +190,21 @@ describe("a vault", () => {
     let size = 311;
     while (size < 20_000 && (await put(small, size, size + 500)).status === 200) size += 500;
     expect(size).toBeLessThan(8_000);
+  });
+
+  it("says which part of a save it kept when there was no room for the rest", async () => {
+    expect((await put(ID, 1, 10)).status).toBe(200);
+    const [name, summary] = ["save_session", "Planned the launch."];
+    // Room for the session, and not for twenty rules as well.
+    ctx.db.db.prepare("UPDATE vaults SET stored_bytes = ? WHERE id = ?").run(106_250 - 3_000, vault.vaultId);
+    const user_directives = Array.from({ length: 20 }, (_, n) => `Rule ${n}: always ask the team first.`);
+    const saved = await connected(vault.token, (client) => client.callTool({ name, arguments: { summary, user_directives } }));
+    expect(saved.isError).toBeFalsy();
+    expect(JSON.stringify(saved.content)).toMatch(/Saved session.*to the vault/s);
+    expect(JSON.stringify(saved.content)).toContain("not all of the user's instructions in this save were kept");
+    const refused = await connected(vault.token, (client) => client.callTool({ name, arguments: { summary: summary.repeat(500) } }));
+    expect(refused.isError).toBe(true);
+    expect((await loadView(ctx.db, ctx.keyring, ctx.db.getVault(vault.vaultId)!)).sessions).toHaveLength(1);
   });
 
   it("never holds a session of a thread that it has no record of", async () => {

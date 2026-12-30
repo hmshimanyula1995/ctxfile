@@ -6,6 +6,8 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ingestInputSchema } from "../src/ingest.js";
 import { memoryId, memoryInputSchema } from "../src/memory.js";
+import type { ContextObject } from "../src/engine/types.js";
+import { SnapshotCache } from "../src/storage/cache.js";
 import { IngestStore } from "../src/storage/ingest-store.js";
 import { SyncClient } from "../src/sync/client.js";
 import { decryptBlob, deriveBlobId, encryptBlob } from "../src/sync/crypto.js";
@@ -219,6 +221,23 @@ describe("the private mark of a thread", () => {
       expect(c.sessions()).toEqual(["other"]);
       expect(c.store.listThreads(root).map(({ title }) => title)).toEqual(["Work"]);
     }
+  });
+
+  it("costs a computer that never had the thread none of its snapshots", async () => {
+    const [a] = (await sharedBy("a")) as [Computer];
+    a.save("Work", "other", 2_000);
+    a.mark("Plan", true, 3_000);
+    await a.sync();
+    const c = computer("c");
+    await c.sync();
+    expect(c.sessions()).toEqual(["other"]);
+    const cache = new SnapshotCache(path.join(dir, "cache.db"));
+    cache.save(root, { meta: { tokensUsed: 1 } } as ContextObject);
+    a.save("Work", "other", 4_000);
+    await a.sync();
+    expect((await c.sync()).applied).toBeGreaterThan(0);
+    expect(cache.latest(root, 60_000)).not.toBeNull();
+    cache.close();
   });
 
   it("is not overwritten by a computer that read the relay before it arrived", async () => {

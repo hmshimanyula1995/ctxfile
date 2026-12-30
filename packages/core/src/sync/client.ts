@@ -223,25 +223,27 @@ export class SyncClient {
     const agreed = await this.agreed();
     const mayLeave = async ({ withheld, onlyWith, onlyOver = Infinity }: SyncEntry): Promise<boolean> =>
       withheld !== true && (onlyWith === undefined || (remote.get(await deriveBlobId(this.key, onlyWith))?.version ?? Infinity) < onlyOver);
-    // Of each kind the deletions go first, as they make room.
-    const mine = async () => [...(await this.localEntries())].sort(([, a], [, b]) => Number(b.deleted) - Number(a.deleted));
+    // Of each kind the deletions go first, as they make room, and then what others belong to.
+    const mine = async () =>
+      [...(await this.localEntries())].sort(([, a], [, b]) => Number(b.deleted) - Number(a.deleted) || Number(a.within !== undefined) - Number(b.within !== undefined));
     const there = new Set(remote.keys());
+    const isAlone = async (id: string, { within, deleted, version }: SyncEntry): Promise<boolean> => {
+      const around = within === undefined || deleted ? undefined : await deriveBlobId(this.key, within);
+      if (around === undefined || there.has(around)) return false;
+      // Refused, or made by another process only after the threads went out. Then it goes with the next sync.
+      const refused = this.refused.get(around);
+      if (refused) this.refused.set(id, { version, why: refused.why });
+      return true;
+    };
     for (const [id, entry] of await mine()) {
-      if (!entry.merges || !(await mayLeave(entry))) continue;
+      if (!entry.merges || !(await mayLeave(entry)) || (await isAlone(id, entry))) continue;
       const isStored = await this.unlessRefused(id, entry, () => this.pushMerged(id, entry, remote.get(id)?.version ?? null, agreed.get(id)));
       if (!isStored) continue;
       done.pushed += 1;
       there.add(id);
     }
     for (const [id, entry] of await mine()) {
-      if (entry.merges || !(await mayLeave(entry))) continue;
-      const around = entry.within === undefined || entry.deleted ? undefined : await deriveBlobId(this.key, entry.within);
-      if (around !== undefined && !there.has(around)) {
-        // Refused, or made by another process only after the threads went out. Then it goes with the next sync.
-        const refused = this.refused.get(around);
-        if (refused) this.refused.set(id, { version: entry.version, why: refused.why });
-        continue;
-      }
+      if (entry.merges || !(await mayLeave(entry)) || (await isAlone(id, entry))) continue;
       const theirs = remote.get(id)?.version ?? null;
       const outcome = await this.unlessRefused(id, entry, () =>
         entry.baseVersion !== undefined ? this.pushArbitrated(id, entry, theirs) : this.pushNewer(id, entry, theirs)
