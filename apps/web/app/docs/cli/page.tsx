@@ -16,7 +16,7 @@ export default function Cli() {
       topic="terminal"
       summary={
         <>
-          Run <code>ctxfile --version</code> before following this reference. The default command starts the stdio MCP server. Guided setup and task commands require 0.7.0 or later, and the demo 0.7.2. The <code>sessions</code>, <code>allow</code> and <code>cleanup</code> commands require 0.8.0. The Mac app bundles its own copy.
+          Run <code>ctxfile --version</code> before following this reference. The default command starts the stdio MCP server. Guided setup and task commands require 0.7.0 or later, and the demo 0.7.2. The <code>sessions</code>, <code>allow</code> and <code>cleanup</code> commands require 0.8.0, and <code>switch</code> the release after it. The Mac app bundles its own copy.
         </>
       }
     >
@@ -32,6 +32,38 @@ export default function Cli() {
 
       <h2>ctxfile demo</h2>
       <p>Run a sample handoff with two simulated MCP clients. Nothing is saved to your project or local history.</p>
+
+      <h2 id="switch">ctxfile switch</h2>
+      <pre><code>{`ctxfile switch codex
+ctxfile switch claude "write the missing tests"
+ctxfile switch gemini --from codex
+ctxfile switch --print "review this"    # to paste into any other tool`}</code></pre>
+      <p>
+        Opens Claude Code, Codex, Gemini CLI or OpenCode in this folder with your newest chat about the project
+        from another tool, and the project&apos;s Git state. The message says what to do next; without one, the
+        agent sums up where things stand and waits. Nothing has to be saved before.
+      </p>
+      <ul>
+        <li>
+          A long chat is trimmed to its beginning and its newest messages, about 12,000 tokens in all, and says how
+          many were left out. <code>--tokens</code> changes that, from 1,000 to 64,000.
+        </li>
+        <li>
+          Tool output, attachments and reasoning don&apos;t come along, and secrets ctxfile recognizes are taken
+          out.
+        </li>
+        <li>
+          Unless you allowed it with <code>ctxfile sessions on</code>, it asks before it reads the other
+          tool&apos;s chats, each time.
+        </li>
+        <li>
+          A chat that belongs to a <Link href="/docs/threads">private thread</Link> is never taken along.
+        </li>
+        <li>
+          The agent gets the chat in a file only you can read, which is removed when you leave the agent. The agent
+          sends what it reads to its model provider, as with any file.
+        </li>
+      </ul>
 
       <h2>ctxfile connect</h2>
       <pre><code>{`ctxfile connect

@@ -20,6 +20,30 @@ export default function Changelog() {
 
         <div className="log-list">
           <article className="log-entry">
+            <span className="log-date">Next</span>
+            <div className="log-body">
+              <span className="log-tag">Next ctxfile release</span>
+              <h2>Switch agents in the middle of a task</h2>
+              <p>
+                <code>ctxfile switch codex</code> opens Codex with the chat you just had in Claude Code, or any
+                other tool ctxfile reads, and your Git changes. It opens Claude Code, Gemini CLI and OpenCode the
+                same way, and <code>--print</code> writes the text for any other tool. Nothing has to be saved
+                first.
+              </p>
+              <ul>
+                <li>
+                  Inside an agent, ask it to continue what you did in another tool: <code>continue_thread</code>{" "}
+                  takes <code>from</code>.
+                </li>
+                <li>
+                  Your chats in other tools stay closed until you allow them. <code>switch</code> can also ask for
+                  a single time.
+                </li>
+              </ul>
+            </div>
+          </article>
+
+          <article className="log-entry">
             <span className="log-date">2026-12-26</span>
             <div className="log-body">
               <span className="log-tag">v0.8.0 · relay 0.6.0</span>

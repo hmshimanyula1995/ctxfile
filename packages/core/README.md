@@ -51,6 +51,14 @@ ctxfile connect claude-code codex
 
 [Client setup](https://ctxfile.dev/docs/clients) includes manual configuration and troubleshooting. On Apple Silicon Macs, you can also download the [Claude Desktop extension](https://github.com/ctxfile/ctxfile/releases/latest/download/ctxfile-macos-arm64.mcpb) and open it in Settings → Extensions.
 
+## Switch in the middle of a task
+
+```sh
+ctxfile switch codex "write the missing tests"
+```
+
+Opens Codex with the chat you just had in Claude Code, or any other tool ctxfile reads, and your Git changes. Nothing has to be saved first. It works for `claude`, `gemini` and `opencode` too, and `--print` writes the text to paste anywhere else. ctxfile asks before it reads a chat, unless you ran `ctxfile sessions on`. Requires the release after 0.8.0. [Options](https://ctxfile.dev/docs/cli#switch)
+
 ## What you get
 
 | Surface | What it returns |
@@ -165,6 +173,7 @@ ctxfile tasks [show|post|approve|reject|cancel|approve-effect|deny-effect|freeze
                                            # cross-agent tasks: review and approve what agents left
 ctxfile vault create|join|status|delete    # encrypted Sync vault on a relay (passphrase via env)
 ctxfile sync                               # push/pull sessions + threads through the vault
+ctxfile switch <agent> ["what to do next"] # open claude, codex, gemini or opencode with the chat you just had in another tool
 ctxfile sessions [on|off [<tool>...]]      # which tools' chats ctxfile may read (off by default)
 ctxfile allow                              # say yes to what this project's settings ask for
 ctxfile cleanup [--yes]                    # list or remove license files of the former paid version

@@ -5,7 +5,7 @@ import Database from "better-sqlite3";
 import type { SessionDigest } from "../../engine/types.js";
 import type { Connector } from "../types.js";
 import { copyDatabase } from "./database-copy.js";
-import { buildDigest, type Turn } from "./digest.js";
+import { buildDigest, type Digest, type Turn } from "./digest.js";
 
 /**
  * Hermes Agent (NousResearch/hermes-agent) stores every conversation in one
@@ -20,6 +20,8 @@ export interface HermesConnectorOptions {
   hermesHome?: string;
   maxSessions?: number;
   maxTokensPerSession?: number;
+  /** How a chat becomes text; defaults to its newest turns, briefly. */
+  digest?: Digest;
 }
 
 export function defaultHermesHome(env: NodeJS.ProcessEnv): string {
@@ -52,6 +54,7 @@ export function createHermesConnector(options: HermesConnectorOptions = {}): Con
   const hermesHome = options.hermesHome ?? defaultHermesHome(process.env);
   const maxSessions = options.maxSessions ?? 3;
   const maxTokensPerSession = options.maxTokensPerSession ?? 2_000;
+  const digest = options.digest ?? buildDigest;
   const dbPath = path.join(hermesHome, "state.db");
 
   return {
@@ -108,7 +111,7 @@ export function createHermesConnector(options: HermesConnectorOptions = {}): Con
             startedAt: epochToIso(row.started_at),
             lastActiveAt: turns[turns.length - 1]?.timestamp ?? epochToIso(row.ended_at),
             turnCount: turns.length,
-            digest: buildDigest(turns, maxTokensPerSession),
+            digest: digest(turns, maxTokensPerSession),
           });
         }
         return { sessions };

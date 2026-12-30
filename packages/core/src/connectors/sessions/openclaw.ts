@@ -2,7 +2,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { Connector } from "../types.js";
-import type { Turn } from "./digest.js";
+import type { Digest, Turn } from "./digest.js";
 import {
   createTranscriptConnector,
   currentBranch,
@@ -28,6 +28,8 @@ export interface OpenClawConnectorOptions {
   stateDir?: string;
   maxSessions?: number;
   maxTokensPerSession?: number;
+  /** How a chat becomes text; defaults to its newest turns, briefly. */
+  digest?: Digest;
 }
 
 export function defaultStateDir(env: NodeJS.ProcessEnv): string {

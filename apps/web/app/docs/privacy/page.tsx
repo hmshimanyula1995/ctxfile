@@ -189,7 +189,8 @@ export default function Privacy() {
 
       <h2>What you allow stays on this computer</h2>
       <p>
-        Reading your chats in other tools is off until you turn it on. Services and programs named in a
+        Reading your chats in other tools is off until you turn it on, or say yes for a single time to{" "}
+        <Link href="/docs/cli#switch">ctxfile switch</Link>. Services and programs named in a
         project&apos;s <code>.ctxfile.json</code> wait for your OK. Both answers are kept in{" "}
         <code>~/.ctxfile/permissions.json</code>, so a project can&apos;t answer for you. There is no license
         check and no account.

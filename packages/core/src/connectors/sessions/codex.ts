@@ -2,7 +2,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { Connector } from "../types.js";
-import { buildDigest, type Turn } from "./digest.js";
+import { buildDigest, type Digest, type Turn } from "./digest.js";
 import { newestSessions, readBytes, readFirstLine, sessionIdOr } from "./transcript.js";
 
 /**
@@ -22,6 +22,8 @@ export interface CodexConnectorOptions {
   codexHome?: string;
   maxSessions?: number;
   maxTokensPerSession?: number;
+  /** How a chat becomes text; defaults to its newest turns, briefly. */
+  digest?: Digest;
   /** How much of a rollout's tail to parse (default 512 KiB). */
   maxTailBytes?: number;
 }
@@ -182,6 +184,7 @@ export function createCodexConnector(options: CodexConnectorOptions = {}): Conne
   const codexHome = options.codexHome ?? defaultCodexHome(process.env);
   const maxSessions = options.maxSessions ?? 3;
   const maxTokensPerSession = options.maxTokensPerSession ?? 2_000;
+  const digest = options.digest ?? buildDigest;
   const maxTailBytes = options.maxTailBytes ?? 512 * 1024;
   const sessionsDir = path.join(codexHome, "sessions");
 
@@ -205,7 +208,7 @@ export function createCodexConnector(options: CodexConnectorOptions = {}): Conne
           startedAt: turns[0]?.timestamp ?? null,
           lastActiveAt: turns[turns.length - 1]?.timestamp ?? new Date(file.mtimeMs).toISOString(),
           turnCount: turns.length,
-          digest: buildDigest(turns, maxTokensPerSession),
+          digest: digest(turns, maxTokensPerSession),
         };
       });
       return { sessions };

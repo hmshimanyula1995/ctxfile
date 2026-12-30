@@ -889,6 +889,11 @@ function dataBlock(nonce: string, label: string, text: string): string[] {
   return [`<<<ctxfile-data ${nonce} ${label}>>>`, sanitizeTaskText(text), `<<<end-ctxfile-data ${nonce}>>>`];
 }
 
+/** Text by someone else, between markers it can't imitate. */
+export function fencedText(label: string, text: string): string {
+  return dataBlock(renderNonce(), label, text).join("\n");
+}
+
 /** The full task for the agent that will act on it. Fields outside the data
     blocks are single lines; everything multi-line an agent wrote (the task
     text, a result, an effect's details) sits in a fenced block whose markers

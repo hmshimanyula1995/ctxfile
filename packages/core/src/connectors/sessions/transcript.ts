@@ -2,7 +2,7 @@ import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import type { ResolvedConfig } from "../../config.js";
 import type { SessionDigest } from "../../engine/types.js";
 import type { Connector } from "../types.js";
-import { buildDigest, type Turn } from "./digest.js";
+import { buildDigest, type Digest, type Turn } from "./digest.js";
 
 /**
  * Shared harness for file-based session connectors. Every supported tool
@@ -33,6 +33,8 @@ export interface TranscriptAdapter {
 export interface TranscriptConnectorOptions {
   maxSessions?: number;
   maxTokensPerSession?: number;
+  /** How a chat becomes text; defaults to its newest turns, briefly. */
+  digest?: Digest;
 }
 
 export function createTranscriptConnector(
@@ -41,6 +43,7 @@ export function createTranscriptConnector(
 ): Connector {
   const maxSessions = options.maxSessions ?? 3;
   const maxTokensPerSession = options.maxTokensPerSession ?? 2_000;
+  const digest = options.digest ?? buildDigest;
 
   return {
     name: adapter.name,
@@ -63,7 +66,7 @@ export function createTranscriptConnector(
           startedAt: turns[0]?.timestamp ?? null,
           lastActiveAt: turns[turns.length - 1]?.timestamp ?? new Date(file.mtimeMs).toISOString(),
           turnCount: turns.length,
-          digest: buildDigest(turns, maxTokensPerSession),
+          digest: digest(turns, maxTokensPerSession),
         };
       });
       return { sessions };

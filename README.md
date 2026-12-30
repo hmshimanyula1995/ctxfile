@@ -93,6 +93,14 @@ ctxfile connect claude-code codex
 
 [Client setup](https://ctxfile.dev/docs/clients) includes manual configuration and troubleshooting. On Apple Silicon Macs, you can also download the [Claude Desktop extension](https://github.com/ctxfile/ctxfile/releases/latest/download/ctxfile-macos-arm64.mcpb) and open it in Settings → Extensions.
 
+## Switch in the middle of a task
+
+```sh
+ctxfile switch codex "write the missing tests"
+```
+
+Opens Codex with the chat you just had in Claude Code, or any other tool ctxfile reads, and your Git changes. Nothing has to be saved first. It works for `claude`, `gemini` and `opencode` too, and `--print` writes the text to paste anywhere else. ctxfile asks before it reads a chat, unless you ran `ctxfile sessions on`. Requires the release after 0.8.0. [Options](https://ctxfile.dev/docs/cli#switch)
+
 ## Make it automatic
 
 You stop typing "save this." One command installs a **skill** that teaches any agent, while doing its normal work, *when* to checkpoint context and to announce every save (never silent, paused any time, reviewable always):
@@ -117,7 +125,7 @@ This is the part we care about most, so it goes first:
 - **No telemetry by default.** The optional weekly ping reports an install ID, version, OS and aggregate usage counts.
 - Network connectors (Notion, local Ollama summarization, Sync) activate only when you explicitly configure them.
 
-- Your chats in other tools are read only after `ctxfile sessions on`. Whatever a project's settings name beyond the project, such as model providers, programs or note folders, waits for `ctxfile allow`. Only a model on this computer that needs no key works without it.
+- Your chats in other tools are read only after `ctxfile sessions on`, or once when you say yes to `ctxfile switch`. Whatever a project's settings name beyond the project, such as model providers, programs or note folders, waits for `ctxfile allow`. Only a model on this computer that needs no key works without it.
 
 The full model, including what Sync adds and what a relay can never see, is documented at [ctxfile.dev/security](https://ctxfile.dev/security).
 
