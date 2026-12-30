@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { secretFiles, secretFolders, signIns } from "../protection.js";
-import { describeTool, modelArgs, type PlanLimits, type ProviderAdapter } from "./contract.js";
+import { describeTool, modelArgs, percent, type PlanLimits, type ProviderAdapter } from "./contract.js";
 
 const account = z.object({
   loggedIn: z.literal(true),
@@ -37,7 +37,7 @@ function limitsIn(line: string): PlanLimits | undefined {
     const windows = ([["five_hour", 300], ["seven_day", 10_080]] as const).flatMap(([name, minutes]) => {
       const window = unifiedWindows[name];
       if (!window) return [];
-      return [{ minutes, used: Math.min(100, Math.round(window.utilization * 100)), ...(window.resetsAt === undefined ? {} : { resets: window.resetsAt }) }];
+      return [{ minutes, used: percent(window.utilization * 100), ...(window.resetsAt === undefined ? {} : { resets: window.resetsAt }) }];
     });
     return windows.length > 0 ? { windows, reached: status === "rejected" } : undefined;
   } catch {

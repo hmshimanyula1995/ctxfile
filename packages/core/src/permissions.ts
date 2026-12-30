@@ -105,6 +105,12 @@ function storedIn({ projects }: PermissionsFile, root: string): Stored {
   };
 }
 
+/** Folders in this project that keep their data in a place of their own, which the user agreed to. */
+export function dataFoldersBelow(root: string, homedir = os.homedir()): { root: string; data: string }[] {
+  const own = realPath(root);
+  return Object.entries(read(homedir).projects).flatMap(([name, { data }]) => (data !== undefined && realPath(name) !== own && isWithin(name, own) ? [{ root: name, data }] : []));
+}
+
 /** Keeps something for this project, under its true name only. */
 function withProject(file: PermissionsFile, root: string, value: Stored): PermissionsFile {
   const names = namesOf(root, file.projects);

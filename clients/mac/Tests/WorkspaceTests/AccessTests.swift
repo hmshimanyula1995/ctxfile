@@ -173,6 +173,7 @@ private actor Engine {
     await model.beginTurn(question: "Fix the cart") { try await engine.run($0) }?.value
     #expect(await engine.calls == ["checkpoint"])
     #expect(model.failures[.claude] == WorkspaceFailure.noUndo.message && model.draft == "Fix the cart")
+    #expect(model.accessReview.first?.contains("can’t be undone") == true, "From now on every question says so")
     await model.beginTurn(question: "Fix the cart") { try await engine.run($0) }?.value
     #expect(await Array(engine.calls.prefix(3)) == ["checkpoint", "checkpoint", "subscription"])
     #expect(model.active.messages.last?.text == "Done" && model.active.messages.last?.changes == nil)

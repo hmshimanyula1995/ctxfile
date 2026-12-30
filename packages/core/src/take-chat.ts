@@ -4,7 +4,7 @@ import { loadConfig, type ResolvedConfig } from "./config.js";
 import { newestHandoff, type Handoff } from "./connectors/sessions/index.js";
 import { TOOL_NAMES } from "./handover.js";
 import { sessionMark } from "./kept-handovers.js";
-import { SESSION_SOURCES, sessionSources, type SessionSource } from "./permissions.js";
+import { dataFoldersBelow, SESSION_SOURCES, sessionSources, type SessionSource } from "./permissions.js";
 import { IngestStore } from "./storage/ingest-store.js";
 
 /** Takes the user's newest chat out of another tool for a command, with the user's consent. */
@@ -36,12 +36,16 @@ export function privateSessions(config: ResolvedConfig, homedir?: string, own = 
     known.set(key, ids);
     return ids;
   };
+  /** Of a project and the folders in it. Their chats are about it too, and each can keep its data in a place of its own. */
+  const whole = (root: string): string[] =>
+    kept(JSON.stringify([root]), () => [
+      ...(root === config.root ? own() : privateIn(loadConfig({ root, homedir }).cacheDir, root)),
+      ...dataFoldersBelow(root, homedir).flatMap((folder) => privateIn(folder.data, folder.root)),
+    ]);
   return (root, data) => {
-    if (root === config.root && data === undefined) return new Set(own().map(sessionMark));
+    if (root === config.root && data === undefined) return new Set(whole(root).map(sessionMark));
     try {
-      const now = kept(JSON.stringify([root]), () => (root === config.root ? own() : privateIn(loadConfig({ root, homedir }).cacheDir, root)));
-      const then = data === undefined ? [] : kept(JSON.stringify([root, data]), () => privateIn(data, root));
-      return new Set([...now, ...then].map(sessionMark));
+      return new Set([...whole(root), ...(data === undefined ? [] : kept(JSON.stringify([root, data]), () => privateIn(data, root)))].map(sessionMark));
     } catch {
       return null;
     }

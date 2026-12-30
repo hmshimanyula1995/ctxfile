@@ -2,7 +2,7 @@ import { homedir } from "node:os";
 import { dirname } from "node:path";
 import { z } from "zod";
 import { linkedFolders, places, real, secretFiles, secretFilesAround, secretFolders, signIns } from "../protection.js";
-import { chat, CONTROL_WAIT, modelArgs, type OwnRules, type PlanLimits, type PlanWindow, type ProviderAdapter, type Question } from "./contract.js";
+import { chat, CONTROL_WAIT, modelArgs, percent, type OwnRules, type PlanLimits, type PlanWindow, type ProviderAdapter, type Question } from "./contract.js";
 
 const event = z.object({
   type: z.string(),
@@ -41,7 +41,7 @@ function limitsOf(line: string): PlanLimits | "none" | undefined {
     const windows = [primary, secondary].flatMap((item): PlanWindow[] =>
       item
         ? [{
-            used: Math.max(0, Math.min(100, Math.round(item.usedPercent))),
+            used: percent(item.usedPercent),
             ...(item.windowDurationMins ? { minutes: item.windowDurationMins } : {}),
             ...(item.resetsAt ? { resets: item.resetsAt } : {}),
           }]

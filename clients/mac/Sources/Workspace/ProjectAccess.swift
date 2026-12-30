@@ -21,13 +21,14 @@ enum ProjectAccess: String, Codable, CaseIterable, Identifiable, Sendable {
         }
     }
     var changesFiles: Bool { self == .edit || self == .full }
+    private static let noUndo = "This can’t be undone, because the project is too large for that."
     /// What the person agrees to with "Send".
-    func explanation(for lead: String, in folder: String) -> String? {
+    func explanation(for lead: String, in folder: String, undo: Bool = true) -> String? {
         switch self {
         case .talk: nil
         case .read: "\(lead) can read files in \(folder)."
-        case .edit: "\(lead) can read and change files in \(folder). You can undo it afterwards."
-        case .full: "\(lead) can change files in \(folder) and use the tools and rules you set up in its client. You can undo changes to files, but not what a command did elsewhere."
+        case .edit: "\(lead) can read and change files in \(folder). " + (undo ? "You can undo it afterwards." : Self.noUndo)
+        case .full: "\(lead) can change files in \(folder) and use the tools and rules you set up in its client. " + (undo ? "You can undo changes to files, but not what a command did elsewhere." : Self.noUndo)
         }
     }
 }
@@ -93,7 +94,7 @@ extension WorkspaceModel {
         let folder = URL(fileURLWithPath: work.root).lastPathComponent
         let inside = participants.filter { !useAPI.contains($0) }
         let helpers = inside.filter { $0 != lead }.map(\.name)
-        let own = lead.flatMap { inside.contains($0) ? work.access.explanation(for: $0.name, in: folder) : nil }
+        let own = lead.flatMap { inside.contains($0) ? work.access.explanation(for: $0.name, in: folder, undo: !unprotected.contains(work.root)) : nil }
         return [own, helpers.isEmpty ? nil : ProjectAccess.read.explanation(for: helpers.joined(separator: " and "), in: folder)].compactMap { $0 }
     }
 

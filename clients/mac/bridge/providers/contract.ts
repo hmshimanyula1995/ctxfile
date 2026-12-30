@@ -18,6 +18,8 @@ export type Models = { usual?: AgentModel; all: AgentModel[] };
 /** One stretch of time a plan is counted over, such as five hours or a week. */
 export type PlanWindow = { minutes?: number; /** In percent. */ used: number; /** In seconds since 1970. */ resets?: number };
 /** How much of the plan is used, as the client itself tells it. */
+/** Whole percent for people. 100 means that nothing is left, so 99.6 isn’t rounded up to it. */
+export const percent = (used: number) => (used >= 100 ? 100 : Math.max(0, Math.min(99, Math.round(used))));
 export type PlanLimits = { windows: PlanWindow[]; reached: boolean };
 /** Something a client can be asked without a turn. `read` gives the answer from one line of output, or "none". */
 export type Question<T> = { args: string[]; input: string; read: (line: string) => T | "none" | undefined };

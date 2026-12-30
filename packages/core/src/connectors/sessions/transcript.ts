@@ -178,23 +178,33 @@ export function currentBranch<Entry>(
   return entries.filter((entry) => branch.has(entry));
 }
 
-/** The newest sessions that hold a conversation. One without a word takes no other's place. */
+/** The most files that are read only because they were written after the chats found so far. */
+const MAX_TOUCHED = 60;
+
+/**
+ * The sessions with the newest conversations. One without a word takes no other's place. Files are read by when they
+ * were written, which is never before the last words in them. A file can be written much later, though, by a copy or a
+ * sync, so the next one is read as well for as long as it could hold something newer.
+ */
 export function newestSessions<File extends { mtimeMs: number }>(
   files: File[],
   maxSessions: number,
   digest: (file: File) => SessionDigest | null
 ): SessionDigest[] {
-  const sessions: SessionDigest[] = [];
+  const sessions: { session: SessionDigest; at: number }[] = [];
   for (const file of [...files].sort((a, b) => b.mtimeMs - a.mtimeMs)) {
-    if (sessions.length >= maxSessions) break;
+    const last = sessions[maxSessions - 1];
+    if (last && (last.at >= file.mtimeMs || sessions.length >= maxSessions + MAX_TOUCHED)) break;
     try {
       const session = digest(file);
-      if (session) sessions.push(session);
+      if (!session) continue;
+      sessions.push({ session, at: Date.parse(session.lastActiveAt ?? "") || file.mtimeMs });
+      sessions.sort((a, b) => b.at - a.at);
     } catch {
       // unreadable, damaged or gone: skip it, never fail the run
     }
   }
-  return sessions;
+  return sessions.slice(0, maxSessions).map(({ session }) => session);
 }
 
 /** Extracts plain text from the string-or-blocks content shapes most tools use. */
