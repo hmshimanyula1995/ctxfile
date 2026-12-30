@@ -69,8 +69,9 @@ export class WorkLog {
       if (!content) return rmSync(path, { force: true });
       mkdirSync(this.folder, { recursive: true, mode: 0o700 });
       // Written whole or not at all, since another station may be reading it.
-      writeFileSync(path + ".new", JSON.stringify(content), { mode: 0o600 });
-      renameSync(path + ".new", path);
+      const draft = path + "." + process.pid + ".new";
+      writeFileSync(draft, JSON.stringify(content), { mode: 0o600 });
+      renameSync(draft, path);
     } catch {
       console.error("Work can’t be noted down");
     }
@@ -107,6 +108,11 @@ export class WorkLog {
     if (!this.elsewhere(root)) return "taken";
     this.release();
     return "busy";
+  }
+  /** A typed chat can ask its helpers for longer than one agent may take, before the lead begins to change files. */
+  renew() {
+    const found = this.read(this.id + ".json");
+    if (found?.changing.length) this.write(this.id + ".json", { ...found, changing: found.changing.map((item) => ({ ...item, since: Date.now() })) });
   }
   release() {
     this.write(this.id + ".json", undefined);

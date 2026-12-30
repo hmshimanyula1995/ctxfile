@@ -21,9 +21,20 @@ vi.mock("../service.js", async (original) => {
   const actual = await original<typeof import("../service.js")>();
   return { ...actual, perform: vi.fn(actual.perform) };
 });
+/** Work on the copies for undo that is still going on. */
+const { going } = vi.hoisted(() => ({ going: new Set<Promise<unknown>>() }));
 vi.mock("../undo.js", async (original) => {
   const actual = await original<typeof import("../undo.js")>();
-  return { ...actual, checkpoint: vi.fn(actual.checkpoint) };
+  const noted =
+    <Input extends unknown[], Output>(work: (...input: Input) => Promise<Output>) =>
+    (...input: Input) => {
+      const result = work(...input);
+      going.add(result);
+      const done = () => void going.delete(result);
+      result.then(done, done);
+      return result;
+    };
+  return { ...actual, checkpoint: vi.fn(noted(actual.checkpoint)), changes: noted(actual.changes) };
 });
 
 let home: string;
@@ -53,7 +64,15 @@ beforeEach(() => {
   const folders = ["Garden-Planner", "tideline", "tideline-web"].map((name) => join(home, name));
   harness.settings = { edits: false, control: false, memory: false, models: { claude: "chosen-model" }, discover: true, folders, access: rights(folders) };
 });
-afterEach(() => rmSync(home, { recursive: true, force: true }));
+afterEach(async () => {
+  harness.close();
+  // What a test began still writes to its folder until it has ended.
+  do {
+    await Promise.allSettled(going);
+    await new Promise((next) => setImmediate(next));
+  } while (going.size);
+  rmSync(home, { recursive: true, force: true });
+});
 
 const rights = (folders: string[], access: FileAccess = "edit") => Object.fromEntries(folders.map((folder) => [folder, access]));
 /** An edit begins once the project's files are set aside. */
@@ -299,7 +318,11 @@ describe("the way back from a change", () => {
     await call("ask_agents", edit);
     await vi.waitFor(() => expect(finished).toHaveLength(1));
     expect(outcome(finished[0]!)).toMatch(/^Nothing was changed\. This project is too large for ctxfile to undo changes/);
+    // As long as the voice didn't get to tell it, asking again changes nothing.
+    await call("ask_agents", edit);
+    await vi.waitFor(() => expect(finished).toHaveLength(2));
     expect(runs).toHaveLength(0);
+    harness.toldOf(finished[1]!);
     await call("ask_agents", edit);
     await begun();
     expect(runs[0]?.run.access).toBe("edit");
@@ -348,6 +371,27 @@ describe("the way back from a change", () => {
     runs[1]?.finish({ text: "Done" });
     await vi.waitFor(() => expect(over).toHaveBeenCalledOnce());
     expect(await perform({ action: "restore", root, checkpoint: id }, services())).toEqual({ kept: [] });
+  });
+
+  it("lasts as long as a typed chat asks its helpers, before the lead changes anything", async () => {
+    const { checkpoint: id } = await perform({ action: "checkpoint", root }, services());
+    const note = join(home, ".ctxfile/voice-work", `${process.ppid}.json`);
+    const pass = (minutes: number) => {
+      const text = JSON.parse(readFileSync(note, "utf8")) as { changing: { since: number }[] };
+      for (const item of text.changing) item.since -= minutes * 60_000;
+      writeFileSync(note, JSON.stringify(text));
+    };
+    // Two rounds, each as long as an agent may take.
+    for (const action of ["subscription", "subscription"]) {
+      pass(15);
+      await perform({ action, agent: "claude", text: "What do you think?", context: "" }, services());
+    }
+    pass(15);
+    expect((await call("ask_agents", edit)).message).toMatch(/^Another agent on this computer is changing this project/);
+    await perform({ action: "changes", root, checkpoint: id }, services());
+    // Without a project of its own, a question takes none.
+    await perform({ action: "subscription", agent: "claude", text: "Hello", context: "" }, services());
+    expect(existsSync(note)).toBe(false);
   });
 
   it("holds a project no longer than a typed chat works there", async () => {

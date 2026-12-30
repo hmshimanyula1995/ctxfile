@@ -101,6 +101,8 @@ export class Station {
   private news: News[] = [];
   /** News the voice was given and the user has not heard to the end yet. */
   private telling: { news: News[]; heard: boolean } = { news: [], heard: false };
+  /** The job that each piece of news is about. */
+  private readonly about = new WeakMap<News, Job>();
   private responding = false;
   private hearing = false;
   /** A reply was requested and has not started. Nothing else may be sent until it does. */
@@ -630,11 +632,13 @@ export class Station {
   }
 
   private told() {
+    const { news, heard } = this.telling;
     this.telling = { news: [], heard: false };
+    for (const job of heard ? news.map((item) => this.about.get(item)) : []) if (job) this.harness.toldOf(job);
   }
   private tellAgain() {
     this.news = [...this.telling.news, ...this.news].slice(-10);
-    this.told();
+    this.telling = { news: [], heard: false };
   }
 
   /** "resumed": it was asked to continue an earlier conversation. */
@@ -736,13 +740,15 @@ export class Station {
     if (job.state === "working") return;
     // The person who stopped it already knows. A private chat that is no longer open keeps its own result.
     if (job.state !== "stopped" && visible(job.place, this.harness.context.place)) {
-      this.news.push({
+      const item: News = {
         who: job.agents.map((agent) => agentNames[agent]).join(" and "),
         outcome: job.state,
         task: job.task.slice(0, 300),
         reply: outcome(job).slice(0, 4000),
         ...(job.discussion ? { discussion: statusOf(job, job.discussion) || undefined } : {}),
-      });
+      };
+      this.about.set(item, job);
+      this.news.push(item);
       this.news = this.news.slice(-10);
       this.announce();
     }
@@ -795,7 +801,8 @@ export class Station {
         session.cue(cue);
       } else if (this.news.length) {
         const { news } = this;
-        this.telling = { news: [...(this.telling.heard ? [] : this.telling.news), ...news].slice(-10), heard: false };
+        if (this.telling.heard) this.told();
+        this.telling = { news: [...this.telling.news, ...news].slice(-10), heard: false };
         this.news = [];
         this.puts();
         this.quoted = true;

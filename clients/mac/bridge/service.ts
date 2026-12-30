@@ -348,9 +348,14 @@ async function alone(input: Input, services: DesktopServices, work: () => Promis
   const { action } = input;
   const isEdit = action === "subscription" && !!input.project && input.project.access !== "read";
   const root = isEdit ? input.project?.root : action === "checkpoint" || action === "changes" || action === "restore" ? input.root : undefined;
-  if (!root) return work();
+  const isAsked = action === "subscription" || action === "ask";
+  if (!root && !isAsked) return work();
   // Each of these is a program of its own, and the app that starts them goes on in between.
   const log = new WorkLog(join(services.cacheDir ?? join(services.clientHome ?? homedir(), ".ctxfile"), "voice-work"), process.ppid > 1 ? process.ppid : process.pid);
+  if (!root) {
+    log.renew();
+    return work();
+  }
   const isHeld = log.holds(root);
   const claimed = action === "changes" ? "taken" : log.claim(root);
   if (claimed !== "taken") return { error: claimed === "busy" ? "busy" : "undo" };

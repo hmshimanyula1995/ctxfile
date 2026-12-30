@@ -105,6 +105,8 @@ const ANSWER = 5 * 60_000;
 /** Who can use the computer through ctxfile, the first one that is ready when nobody is named. */
 export const controllers = (["claude", "chatgpt", ...agentIDs] as const).filter((id, index, all) => providers[id].control && all.indexOf(id) === index);
 
+const TOO_LARGE = "Nothing was changed. This project is too large for ctxfile to undo changes. Save your work, for example with a commit, and ask again to go on without undo.";
+
 /**
  * The agent harness: who can work, on what, with which permissions and context.
  * It knows nothing about voice. Any front end can drive it through `call`.
@@ -126,8 +128,8 @@ export class Harness {
   /** How often the user has said something, so turns are only given back while they still count. */
   private period = 0;
   private closed = false;
-  /** Projects whose changes can't be undone, once the user knows. */
-  private readonly unprotected = new Set<string>();
+  /** Projects whose changes can't be undone, and when the user heard that. */
+  private readonly unprotected = new Map<string, number>();
   private waiting?: { request: PermissionRequest; job: Job; answer: (allow: boolean) => void };
 
   constructor(
@@ -252,6 +254,11 @@ export class Harness {
   close() {
     this.closed = true;
     this.jobs.stop(() => true);
+  }
+
+  /** The voice told the user how this job ended. */
+  toldOf({ why, root }: Job) {
+    if (why === TOO_LARGE && root) this.unprotected.set(projectRoot(root), this.period);
   }
 
   /** The user said something, so agents may take on work of their own accord again. */
@@ -445,7 +452,7 @@ export class Harness {
 
   /**
    * Sets the project's files aside before an agent changes any, as a typed chat does. One that is too large for that
-   * is refused once, so the user knows, and the next time work goes on without.
+   * is refused until the user has heard about it and asks again. Then work goes on without.
    */
   private async protect(folder = ""): Promise<Protection> {
     const store = join(this.cache, "undo");
@@ -463,11 +470,9 @@ export class Harness {
           },
         };
       }
-      if (this.unprotected.has(root)) return {};
-      return {
-        refused: "Nothing was changed. This project is too large for ctxfile to undo changes. Save your work, for example with a commit, and ask again to go on without undo.",
-        told: () => this.unprotected.add(root),
-      };
+      // Going on without is for the user to say, after they heard it.
+      const heard = this.unprotected.get(root);
+      return heard !== undefined && heard < this.period ? {} : { refused: TOO_LARGE };
     } catch {
       console.error("Files couldn’t be set aside");
       return { refused: "Nothing was changed, because the project’s files couldn’t be set aside for undo. Check the free disk space and that Git can read the project." };

@@ -247,6 +247,25 @@ describe("voice station", () => {
       expect(kit.voice.session.inform).toHaveBeenCalledExactlyOnceWith(orbit);
     });
 
+    it("counts as heard once it was told, and not when the user left before", async () => {
+      const heard = vi.spyOn(kit.harness, "toldOf");
+      await deliver();
+      kit.voice.events.responding(true);
+      kit.voice.events.audio(second);
+      expect(heard).not.toHaveBeenCalled();
+      kit.voice.events.responding(false);
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(heard).toHaveBeenCalledExactlyOnceWith(kit.harness.jobs.all[0]);
+
+      heard.mockClear();
+      await kit.harness.call("ask_agents", '{"agents":["claude"],"task":"Name it","access":"answer"}');
+      kit.runs[1]?.finish({ text: "Orbit" });
+      await vi.advanceTimersByTimeAsync(10);
+      kit.station.enter({ thread: "p", private: true });
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(heard).not.toHaveBeenCalled();
+    });
+
     it("is told again when the connection drops in the middle of the sentence", async () => {
       await deliver();
       kit.voice.events.responding(true);
