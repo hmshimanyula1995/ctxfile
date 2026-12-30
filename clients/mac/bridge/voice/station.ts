@@ -802,9 +802,10 @@ export class Station {
         this.expect();
         session.cue(cue);
       } else if (this.news.length) {
-        const { news } = this;
         if (this.telling.heard) this.told(true);
-        this.telling = { news: [...this.telling.news, ...news].slice(-10), heard: false };
+        // With what the voice was given before and said nothing about.
+        const news = [...this.telling.news, ...this.news].slice(-10);
+        this.telling = { news, heard: false };
         this.news = [];
         this.puts();
         this.quoted = true;

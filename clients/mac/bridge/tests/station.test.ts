@@ -247,6 +247,16 @@ describe("voice station", () => {
       expect(kit.voice.session.inform).toHaveBeenCalledExactlyOnceWith(orbit);
     });
 
+    it("is told again with the next when the voice said nothing about it", async () => {
+      await deliver();
+      await vi.advanceTimersByTimeAsync(12_500);
+      expect(kit.station.view().phase).toBe("listening");
+      await kit.harness.call("ask_agents", '{"agents":["claude"],"task":"Name it","access":"answer"}');
+      kit.runs[1]?.finish({ text: "Comet" });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(kit.voice.session.inform).toHaveBeenCalledExactlyOnceWith([...orbit, expect.objectContaining({ reply: "Comet" })]);
+    });
+
     it("counts as heard once it was told to its end", async () => {
       const heard = vi.spyOn(kit.harness, "toldOf");
       await deliver();
