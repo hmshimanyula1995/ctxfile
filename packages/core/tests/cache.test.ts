@@ -90,16 +90,17 @@ describe("SnapshotCache", () => {
   });
 
   it("leaves nothing of a project in the file that it should forget", () => {
-    cache.save("/project/a", makeContext("/project/a", "the velvet plan"));
-    cache.save("/project/b", makeContext("/project/b", "plan B"));
+    const at = (...names: string[]) => path.sep + path.join(...names);
+    cache.save(at("project", "a"), makeContext(at("project", "a"), "the velvet plan"));
+    cache.save(at("project", "b"), makeContext(at("project", "b"), "plan B"));
     // The folder around it can hold its chats, too.
-    cache.save("/project", makeContext("/project", "the velvet plan, seen from above"));
-    cache.save("/proj", makeContext("/proj", "plan C"));
-    cache.forget("/project/a");
+    cache.save(at("project"), makeContext(at("project"), "the velvet plan, seen from above"));
+    cache.save(at("proj"), makeContext(at("proj"), "plan C"));
+    cache.forget(at("project", "a"));
     // Windows doesn't let anyone read the third file while it is in use. It holds no text.
     const files = readdirSync(path.dirname(dbPath)).filter((name) => !name.endsWith("-shm")).map((name) => readFileSync(path.join(path.dirname(dbPath), name), "latin1")).join("");
     expect(files).not.toContain("velvet plan");
-    expect([cache.latest("/project/b", 60_000)?.plan, cache.latest("/proj", 60_000)?.plan]).toEqual(["plan B", "plan C"]);
+    expect([cache.latest(at("project", "b"), 60_000)?.plan, cache.latest(at("proj"), 60_000)?.plan]).toEqual(["plan B", "plan C"]);
   });
 
   it("goes when the user removes a session, makes a thread private or saves into one", () => {
