@@ -66,7 +66,7 @@ Use a Standard vault with authenticated HTTPS and a client that supports the rel
 - Core from 0.6.0 includes `get_context`, `save_session`, `continue_thread`, `list_threads`, `ingest_context` and `ingest_memory`.
 - Core 0.7.0 adds `post_task`, `list_tasks` and `update_task`.
 - The release after 0.8.0 adds `ctxfile switch <claude|codex|gemini|opencode> ["what to do next"]`, which opens that agent with the user's newest chat about the project from another tool, and `from` on `continue_thread`, which does the same inside an agent. The user runs `switch` in a terminal; reading other tools' chats needs their yes. `--worktree` gives the opened agent its own git worktree and branch
-- The same release adds `ctxfile ask <agent>[,<agent>...] "<question>"`: one question to several agents at once, read-only, answers on stdout. Agents may run it to get another agent's opinion
+- The same release adds `ctxfile ask <agent>[,<agent>...] "<question>"`: one question to several agents at once, answers on stdout, no file is changed. Claude Code and Codex look at the project, without files that can hold secrets; Gemini CLI and OpenCode get the question and the git state. Agents may run it to get another agent's opinion
 - Core 0.8.0 adds, over stdio only: `remember`, `recall`, `forget`, `consult`, `distill_playbook`, `list_playbooks`, `get_playbook`, `rm_playbook`, `transcribe_voice`
 
 ## Guides

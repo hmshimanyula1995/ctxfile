@@ -1,19 +1,22 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { constants, createReadStream, existsSync } from "node:fs";
-import { chmod, copyFile, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, rmdir, stat, symlink, writeFile } from "node:fs/promises";
+import { constants, createReadStream, existsSync, type Dirent } from "node:fs";
+import { chmod, copyFile, lstat, mkdir, readdir, readFile, readlink, rename, rm, rmdir, symlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join, sep } from "node:path";
 import { CLOSED_GIT_ENV, closedGit, type RunGit } from "ctxfile";
 import { z } from "zod";
 import { generated, isSecret } from "./protection.js";
 
 /**
- * Takes back what an agent changed in a project. Before the agent starts, every file is set aside in the
- * user's ctxfile folder. Afterwards only the ones that changed are kept, for a week. The project and its
- * Git data stay as they are. Files that Git ignores and files no agent may open are left out.
+ * Takes back what changed in a project while an agent worked. Before the agent starts, every file is set
+ * aside in the user's ctxfile folder. Afterwards only the ones that changed are kept, for a week. The
+ * project's Git data stays as it is. Left out are files that Git ignores, files no agent may open, and chats
+ * that a tool keeps in the project.
  */
 
-const [MOST_FILES, MOST_BYTES] = [30_000, 500_000_000];
+/** For all files at the start, and again for what was added or changed by the end. */
+const LIMITS = { files: 30_000, bytes: 500_000_000 };
+export type Limits = typeof LIMITS;
 const DAY = 86_400_000;
 
 const file = z.object({ mode: z.number(), size: z.number(), changed: z.number(), link: z.string().optional(), copy: z.string().optional(), hash: z.string().optional() });
@@ -51,6 +54,67 @@ async function hashOf(path: string): Promise<string> {
   return hash.digest("hex");
 }
 
+const isChat = (name: string) => name.startsWith(".aider.");
+/** Names are compared the way they are written. Only accents can be stored in two ways, and Git tells the other one. */
+const written = (name: string) => name.normalize("NFC");
+
+/**
+ * What is really in the project's folders. A path alone doesn't tell: a folder on the way can be a link to
+ * somewhere else, and a Mac also finds "Cart.ts" under the name "cart.ts".
+ */
+class Folders {
+  private readonly seen = new Map<string, Promise<Map<string, Dirent>>>();
+  constructor(private readonly root: string) {}
+
+  private list(folder: string) {
+    let entries = this.seen.get(folder);
+    if (!entries) {
+      entries = unlessGone(readdir(join(this.root, folder), { withFileTypes: true })).then((found) => new Map((found ?? []).map((entry) => [written(entry.name), entry])));
+      this.seen.set(folder, entries);
+    }
+    return entries;
+  }
+
+  /** The path with the capitals it has on disk; as it is where they make a difference, or when nothing is there. */
+  async spelling(path: string): Promise<string> {
+    let folder = "";
+    for (const name of path.split("/")) {
+      const entries = await this.list(folder);
+      let real = name;
+      if (!entries.has(written(name))) {
+        const other = [...entries.values()].find((entry) => written(entry.name).toLowerCase() === written(name).toLowerCase());
+        if (!other || !existsSync(join(this.root, folder, name))) return path;
+        real = other.name;
+      }
+      folder = folder ? folder + "/" + real : real;
+    }
+    return folder;
+  }
+
+  async entry(path: string): Promise<Dirent | undefined> {
+    const names = path.split("/");
+    let folder = "";
+    for (const [index, name] of names.entries()) {
+      const entry = (await this.list(folder)).get(written(name));
+      if (index === names.length - 1) return entry;
+      if (!entry?.isDirectory()) return;
+      folder = folder ? folder + "/" + name : name;
+    }
+    return;
+  }
+
+  /** The file or link at this path, or nothing: also for a folder, and for what only seems to be in the project. */
+  async file(path: string): Promise<File | undefined> {
+    const entry = await this.entry(path);
+    if (!entry || !(entry.isFile() || entry.isSymbolicLink())) return;
+    const place = join(this.root, path);
+    const info = await unlessGone(lstat(place));
+    if (!info || !(info.isFile() || info.isSymbolicLink())) return;
+    const link = info.isSymbolicLink() ? await unlessGone(readlink(place)) : undefined;
+    return { mode: info.mode & 0o777, size: info.size, changed: info.ctimeMs, ...(link === undefined ? {} : { link }) };
+  }
+}
+
 const inGit = (root: string): boolean => existsSync(join(root, ".git")) || (dirname(root) !== root && inGit(dirname(root)));
 const git = (root: string): RunGit => (args) =>
   new Promise((resolve, reject) => {
@@ -58,67 +122,74 @@ const git = (root: string): RunGit => (args) =>
     execFile("/usr/bin/git", args, { cwd: root, timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env }, (error, stdout) => (error ? reject(error) : resolve(stdout)));
   });
 
-async function walk(root: string, folder = "", found: string[] = []): Promise<string[]> {
-  for (const entry of await readdir(join(root, folder), { withFileTypes: true })) {
+async function walk(root: string, most: number, folder = "", found: string[] = []): Promise<string[]> {
+  for (const entry of (await unlessGone(readdir(join(root, folder), { withFileTypes: true }))) ?? []) {
     const path = folder ? folder + "/" + entry.name : entry.name;
-    if (found.length > MOST_FILES) break;
+    if (found.length > most) break;
     if (!entry.isDirectory()) found.push(path);
-    else if (!generated.has(entry.name) && !isSecret(entry.name)) await walk(root, path, found);
+    else if (!generated.has(entry.name) && !isSecret(entry.name)) await walk(root, most, path, found);
   }
   return found;
 }
 
-/** Paths in the project, without links to follow, and what Git ignores there. Git knows best what belongs to it. */
-async function listed(root: string): Promise<{ paths: string[]; ignored: string[] }> {
-  let paths: string[] | undefined;
-  let ignored: string[] = [];
-  if (inGit(root)) {
-    try {
-      const run = await closedGit(git(root));
-      const list = async (...kinds: string[]) => (await run(["ls-files", "-z", "--exclude-standard", "--others", ...kinds])).split("\0").filter(Boolean);
-      [paths, ignored] = await Promise.all([list("--cached"), list("--ignored", "--directory")]);
-    } catch {
-      console.error("Git can’t list this project");
-    }
-  }
-  return { paths: [...new Set(paths ?? (await walk(root)))].filter((path) => !path.split("/").some(isSecret)), ignored };
+/**
+ * Paths in the project, and what Git ignores there. When Git can't tell, this fails: going through the folders
+ * instead would set aside what the user told Git to leave out.
+ */
+async function listed(root: string, most: number): Promise<{ paths: string[]; ignored: string[] }> {
+  const names = (paths: string[]) => [...new Set(paths)].filter((path) => !path.split("/").some((name) => isSecret(name) || isChat(name)));
+  if (!inGit(root)) return { paths: names(await walk(root, most)), ignored: [] };
+  const run = await closedGit(git(root));
+  const list = async (...kinds: string[]) => (await run(["ls-files", "-z", "--exclude-standard", "--others", ...kinds])).split("\0").filter(Boolean);
+  const [paths, ignored] = await Promise.all([list("--cached"), list("--ignored", "--directory")]);
+  return { paths: names(await spelled(root, paths)), ignored };
 }
 
-async function look(path: string): Promise<File | undefined> {
-  const info = await unlessGone(lstat(path));
-  if (!info || !(info.isFile() || info.isSymbolicLink())) return;
-  const link = info.isSymbolicLink() ? await unlessGone(readlink(path)) : undefined;
-  return { mode: info.mode & 0o777, size: info.size, changed: info.ctimeMs, ...(link === undefined ? {} : { link }) };
+/** On a Mac, Git goes on calling a file "cart.ts" after someone renamed it to "Cart.ts". */
+async function spelled(root: string, paths: string[]): Promise<string[]> {
+  const folders = new Folders(root);
+  const found: string[] = [];
+  await each(paths, async (path) => void found.push(await folders.spelling(path)));
+  return found;
 }
 
 /** Exact copies. On the Mac's file system they take no space until one side changes. */
 const duplicate = (from: string, to: string) => copyFile(from, to, constants.COPYFILE_FICLONE);
 const place = (store: string, id: string) => join(store, id.toLowerCase());
+const CONTENTS = new Set(["before", "after", "taken.json", "changes.json"]);
 
-/** What nobody will take back any more, and what was left when the app was closed in the middle of it. */
+/**
+ * What nobody will take back any more, and what was left when the app was closed in the middle of it. Only
+ * folders that ctxfile made: anything else in there stays, however old it is.
+ */
 async function tidy(store: string, now = Date.now()) {
-  for (const name of (await unlessGone(readdir(store))) ?? []) {
-    const info = await unlessGone(stat(join(store, name)));
-    const done = existsSync(join(store, name, "changes.json"));
-    if (info && now - info.mtimeMs > (done ? 7 : 1) * DAY) await rm(join(store, name), { recursive: true, force: true });
+  for (const entry of await readdir(store, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !z.uuid().safeParse(entry.name).success) continue;
+    const folder = join(store, entry.name);
+    const inside = (await unlessGone(readdir(folder))) ?? [];
+    const info = await unlessGone(lstat(folder));
+    const days = inside.includes("changes.json") ? 7 : 1;
+    if (info && now - info.mtimeMs > days * DAY && inside.every((name) => CONTENTS.has(name))) await rm(folder, { recursive: true, force: true });
   }
 }
 
-/** Sets the project's files aside. Returns nothing when there are too many, so the user can be told. */
-export async function checkpoint(root: string, store: string): Promise<string | undefined> {
+/** Sets the project's files aside. Returns nothing when there are too many; any other trouble is an error. */
+export async function checkpoint(root: string, store: string, limits: Limits = LIMITS): Promise<string | undefined> {
   await mkdir(store, { recursive: true, mode: 0o700 });
+  if (!(await lstat(store)).isDirectory()) throw new Error("The folder for undo is a link");
   await tidy(store);
-  const { paths, ignored } = await listed(root);
-  if (paths.length > MOST_FILES) return;
+  const { paths, ignored } = await listed(root, limits.files);
+  if (paths.length > limits.files) return;
+  const folders = new Folders(root);
   const files: Record<string, File> = {};
   let bytes = 0;
   await each(paths, async (path) => {
-    const found = await look(join(root, path));
+    const found = await folders.file(path);
     if (!found) return;
     files[path] = found;
     if (found.link === undefined) bytes += found.size;
   });
-  if (bytes > MOST_BYTES) return;
+  if (bytes > limits.bytes) return;
   const id = randomUUID();
   const folder = place(store, id);
   await mkdir(join(folder, "before"), { recursive: true, mode: 0o700 });
@@ -136,29 +207,35 @@ export async function checkpoint(root: string, store: string): Promise<string | 
   }
 }
 
-const same = (a: File | undefined, b: File | undefined) => (!a || !b ? a === b : a.link === b.link && a.hash === b.hash && (a.link !== undefined || (a.mode & 0o111) === (b.mode & 0o111)));
+const same = (a: File | undefined, b: File | undefined) => (!a || !b ? a === b : a.link === b.link && a.hash === b.hash && (a.link !== undefined || a.mode === b.mode));
 
-/** What changed since, by content. Keeps only the copies that this needs. */
-export async function changes(id: string, root: string, store: string): Promise<FileChange[]> {
+/** What changed since, by content and permissions. Keeps only the copies that this needs. */
+export async function changes(id: string, root: string, store: string, limits: Limits = LIMITS): Promise<FileChange[]> {
   const folder = place(store, id);
   const { root: whose, files, ignored } = taken.parse(JSON.parse(await readFile(join(folder, "taken.json"), "utf8")));
   if (whose !== root) throw new Error("Another project");
   const found: Change[] = [];
   await mkdir(join(folder, "after"), { recursive: true, mode: 0o700 });
-  let count = 0;
+  const folders = new Folders(root);
   // Once an agent edits .gitignore, files show up that were there all along. They are not new, and must never be removed.
   const old = (path: string) => ignored.some((item) => path === item || (item.endsWith("/") && path.startsWith(item)));
-  const { paths } = await listed(root);
+  const { paths } = await listed(root, limits.files + Object.keys(files).length);
+  let [count, bytes] = [0, 0];
   await each(new Set([...Object.keys(files), ...paths]), async (path) => {
     const before = files[path];
     if (!before && old(path)) return;
-    const after = await look(join(root, path));
-    if (before && after && before.changed === after.changed && before.size === after.size) return;
+    const after = await folders.file(path);
+    if (before && after && before.changed === after.changed && before.size === after.size && before.mode === after.mode) return;
     if (before?.copy) before.hash = await hashOf(join(folder, before.copy));
     if (after && after.link === undefined) {
+      // An agent can fill the disk. Beyond the limit a file is only recognized again, so it can be undone but not redone.
+      const fits = count < limits.files && bytes + after.size <= limits.bytes;
       const copy = "after/" + count++;
-      if ((await unlessGone(duplicate(join(root, path), join(folder, copy)).then(() => true))) === undefined) return;
-      Object.assign(after, { copy, hash: await hashOf(join(folder, copy)) });
+      if (fits) bytes += after.size;
+      if (fits && (await unlessGone(duplicate(join(root, path), join(folder, copy)).then(() => true))) === undefined) return;
+      const hash = await unlessGone(hashOf(fits ? join(folder, copy) : join(root, path)));
+      if (hash === undefined) return;
+      Object.assign(after, { hash, ...(fits ? { copy } : {}) });
     }
     if (!same(before, after)) found.push({ path, before, after });
   });
@@ -178,17 +255,16 @@ export async function changes(id: string, root: string, store: string): Promise<
   return found.map(({ path, before, after }) => ({ path, kind: !before ? "added" : !after ? "removed" : "changed" }));
 }
 
-async function current(path: string): Promise<File | undefined> {
-  const found = await look(path);
-  if (found && found.link === undefined) found.hash = await unlessGone(hashOf(path));
-  return found;
-}
-
-/** Whether a path is still in the project. A folder on the way could have become a link to somewhere else. */
-async function inside(root: string, path: string): Promise<boolean> {
-  let folder = dirname(join(root, path));
-  while (!existsSync(folder)) folder = dirname(folder);
-  return (await realpath(folder)) === (await realpath(root)) + folder.slice(root.length);
+/** Whether a file can be written here: every folder on the way is a real one, or not there yet. */
+async function open(root: string, path: string): Promise<boolean> {
+  const folders = new Folders(root);
+  const names = path.split("/");
+  for (let depth = 1; depth < names.length; depth += 1) {
+    const entry = await folders.entry(names.slice(0, depth).join("/"));
+    if (!entry) return !existsSync(join(root, ...names.slice(0, depth)));
+    if (!entry.isDirectory()) return false;
+  }
+  return true;
 }
 
 async function write(target: string, wanted: File, folder: string) {
@@ -227,18 +303,35 @@ export async function restore(id: string, root: string, store: string, again = f
   const folder = place(store, id);
   const { root: whose, changes: all } = kept.parse(JSON.parse(await readFile(join(folder, "changes.json"), "utf8")));
   if (whose !== root) throw new Error("Another project");
+  const folders = new Folders(root);
   const left: string[] = [];
+  const work: { path: string; to?: File }[] = [];
+  // Everything is compared before anything moves.
   for (const { path, before, after } of all) {
     const [from, to] = again ? [before, after] : [after, before];
-    const target = join(root, path);
-    const now = await current(target);
+    const now = await folders.file(path);
+    if (now && now.link === undefined) now.hash = await unlessGone(hashOf(join(root, path)));
     if (same(now, to)) continue;
-    if (!same(now, from) || (!now && existsSync(target)) || !(await inside(root, path))) left.push(path);
-    else if (to) await write(target, to, folder);
-    else {
-      await rm(target, { force: true });
-      await sweep(root, dirname(target));
-    }
+    const lost = to && to.link === undefined && to.copy === undefined;
+    if (!same(now, from) || lost) left.push(path);
+    else work.push({ path, ...(to ? { to } : {}) });
   }
-  return left;
+  // Files go first and the deepest of them before all: a file can be in the way of a folder with its name, or the other way round.
+  for (const { path, to } of work.filter((item) => !item.to).sort((a, b) => b.path.length - a.path.length)) {
+    if (to || !(await open(root, path))) {
+      left.push(path);
+      continue;
+    }
+    await rm(join(root, path), { force: true });
+    await sweep(root, dirname(join(root, path)));
+  }
+  for (const { path, to } of work) {
+    if (!to) continue;
+    const there = await new Folders(root).entry(path);
+    // On a Mac another spelling of the name is the same place, and that file isn't the one that was compared.
+    const occupied = there ? there.isDirectory() : existsSync(join(root, path));
+    if (occupied || !(await open(root, path))) left.push(path);
+    else await write(join(root, path), to, folder);
+  }
+  return left.sort((a, b) => a.localeCompare(b));
 }

@@ -34,6 +34,7 @@ Codex reads these when it reviews a pull request. Formatting, types and tests ar
 ### What leaves the computer or gets stored
 
 - Flag content from files, chats, Notion or a provider that is stored, sent or logged before `redactContent()`, and any way to a denied path or through a symlink out of the root.
+- The one exception is `~/.ctxfile/undo` in the Mac app. Its copies have to be exact, or undo would damage files. Flag anything that sends them somewhere or lets an agent read them.
 - Flag a network call that happens without a setting the user made or a click for exactly that.
 
 ### Programs and permissions

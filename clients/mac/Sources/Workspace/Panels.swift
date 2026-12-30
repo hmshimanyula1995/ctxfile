@@ -25,10 +25,12 @@ struct Connections: View {
                 .foregroundStyle(.secondary).font(.title3).fixedSize(horizontal: false, vertical: true)
                 ForEach(Agent.web) { agent in accountRow(agent) }
                 Label(
-                    "You sign in with the provider, in your browser or in its own client in Terminal. ctxfile never sees your password or keeps a sign-in. Where the client tells how much of your plan is used, it shows here.",
+                    "You sign in with the provider, in your browser or in its own client in Terminal. ctxfile never sees your password or keeps a sign-in. Refresh also asks the clients that can say how much of your plan is used.",
                     systemImage: "person.crop.circle.badge.checkmark"
                 )
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Toggle("Check how much of my plans is used when I open this page", isOn: $model.checksLimits)
+                    .onChange(of: model.checksLimits) { if model.checksLimits { Task { await model.refreshLimits() } } }
                 Text(
                     "Check plan means the client is installed but doesn’t report its billing mode. Verify that client uses your subscription. Open visits an app or website. To share a task and sync new text back, use Continue in from Workspace with ChatGPT or Claude Code."
                 )
@@ -75,7 +77,7 @@ struct Connections: View {
             }.frame(maxWidth: 720).padding(36).frame(maxWidth: .infinity)
         }
         .onAppear { if model.mode == .api { showAPI = true } }
-        .task { await model.refreshLimits() }
+        .task { if model.checksLimits { await model.refreshLimits() } }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: model.accounts)
     }
 
@@ -177,10 +179,8 @@ struct PanelView: View {
                                 ? (model.mode == .lead || model.tagged ? "Lead" : "Direct") : "Assistant")
                     }
                 }
-                if let work = model.projectWork, let lead = model.lead, !model.useAPI.contains(lead),
-                    let words = work.access.explanation(for: lead.name, in: URL(fileURLWithPath: work.root).lastPathComponent)
-                {
-                    Label(words, systemImage: work.access.symbol).fixedSize(horizontal: false, vertical: true)
+                ForEach(model.accessReview, id: \.self) { words in
+                    Label(words, systemImage: "folder").fixedSize(horizontal: false, vertical: true)
                 }
                 if !model.useAPI.isDisjoint(with: model.participants) {
                     Text("API connections use separate billing.").foregroundStyle(.orange)

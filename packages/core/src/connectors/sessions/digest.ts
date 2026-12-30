@@ -54,6 +54,8 @@ export function buildHandoff(turns: Turn[], maxTokens: number): string {
   const [first, ...later] = turns;
   if (!first) return "";
   if (later.length === 0) return written(first, maxTokens);
+  const whole = turns.map((turn) => `${turn.role}: ${redactContent(turn.text).text}`).join(SEPARATOR);
+  if (estimateTokens(whole) <= maxTokens) return redactContent(whole).text;
 
   // Neither the beginning nor one long answer takes the room of the others.
   const opening = written(first, Math.floor(maxTokens / 6));

@@ -1,22 +1,27 @@
+import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
+import path from "node:path";
 import { AGENT_NAMES, AGENT_PROGRAMS, askAgent, ASKED } from "./agent-programs.js";
 import { confirmOnTerminal } from "./cli-tasks.js";
 import { loadConfig } from "./config.js";
 import { QUESTION } from "./connectors/sessions/index.js";
 import { HANDOVER_TOKENS, renderGit, renderHandover, TOOL_NAMES } from "./handover.js";
 import type { SessionSource } from "./permissions.js";
+import { redactContent } from "./redact.js";
 import { takeChat, toTool } from "./take-chat.js";
 
 /**
  * 'ctxfile ask codex,gemini "is this safe?"': one question to one or more
- * agents at once, answered here. They look at the project and change nothing.
+ * agents at once, answered here. They change nothing, and only those that can
+ * be kept from files with secrets look at the project.
  * An agent can run it too, to get another one's opinion.
  */
 
 export const ASK_USAGE = `ask (one question to other agents, answered here; they can't change files):
   <agent>[,<agent>...] <question>
-                       Each looks at the project by itself, with your own login, and all
-                       of them at the same time. agents: ${AGENT_NAMES}
+                       All of them at the same time, with your own login. Claude Code and
+                       Codex look at the project; the others see your question and the
+                       project's git state. agents: ${AGENT_NAMES}
   --chat               Give them your newest chat about this project too
   --from <tool>        The same, from this tool
 `;
@@ -25,7 +30,7 @@ export interface AskDeps {
   homedir?: string;
   confirm?: (question: string) => Promise<boolean>;
   interactive?: boolean;
-  ask?: (bin: string, args: string[], question: string, cwd: string) => Promise<string>;
+  ask?: typeof askAgent;
   env?: NodeJS.ProcessEnv;
   print?: (text: string) => void;
   out?: (text: string) => void;
@@ -92,24 +97,34 @@ export async function runAsk(argv: string[], deps: AskDeps = {}): Promise<number
     return 0;
   }
 
-  const question = [
-    `${QUESTION} Answer it about the project in this folder. Look at whatever files you need, and change nothing. Only your final answer is read, so put everything in it that matters, with the names of files it rests on. Say so when you are not sure.`,
-    ...(handoff ? ["", await renderHandover(config, handoff)] : await renderGit(config)),
-    "",
-    "The question:",
-    `${args.question}\n`,
-  ].join("\n");
+  const about = handoff ? ["", await renderHandover(config, handoff)] : await renderGit(config);
+  const question = (seesProject: boolean): string =>
+    [
+      `${QUESTION} ${
+        seesProject
+          ? "Answer it about the project in this folder. Look at whatever files you need, and change nothing. Files that can hold secrets are closed to you."
+          : "Answer it from what stands here. You can't look at the project."
+      } Only your final answer is read, so put everything in it that matters${seesProject ? ", with the names of files it rests on" : ""}. Say so when you are not sure.`,
+      ...about,
+      "",
+      "The question:",
+      `${redactContent(args.question).text}\n`,
+    ].join("\n");
   out(`ctxfile: asking ${names}. This can take a few minutes.`);
   // Each answer shows as soon as it is there.
   const answered = await Promise.all(
     programs.map(async ({ agent, program }) => {
+      const { args: options, env: own, seesProject } = program.ask;
+      const empty = seesProject ? null : mkdtempSync(path.join(os.tmpdir(), "ctxfile-ask-"));
       try {
-        const answer = await ask(program.bin, program.ask, question, config.root);
-        print(`## ${TOOL_NAMES[agent]}\n\n${answer}\n\n`);
+        const answer = await ask(program.bin, options, question(seesProject), empty ?? config.root, { root: config.root, env: own });
+        print(`## ${TOOL_NAMES[agent]}\n\n${redactContent(answer).text}\n\n`);
         return true;
       } catch (error) {
-        out(`ctxfile: no answer from ${TOOL_NAMES[agent]}: ${error instanceof Error ? error.message : String(error)}`);
+        out(`ctxfile: no answer from ${TOOL_NAMES[agent]}: ${redactContent(error instanceof Error ? error.message : String(error)).text}`);
         return false;
+      } finally {
+        if (empty) rmSync(empty, { recursive: true, force: true });
       }
     })
   );

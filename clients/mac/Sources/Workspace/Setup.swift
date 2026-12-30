@@ -52,7 +52,7 @@ extension WorkspaceModel {
                     await withTaskCancellationHandler { await terminal.value } onCancel: { terminal.cancel() }
                 }
                 try Task.checkCancellation()
-                await refreshLimits(using: run)
+                await refreshLimits(of: agent, using: run)
             } catch {
                 if !Task.isCancelled { setupProblems[agent] = error as? WorkspaceFailure ?? .client }
             }
@@ -74,9 +74,9 @@ extension WorkspaceModel {
         await refreshAccounts(using: run)
     }
 
-    /// Asks the clients that can say. This uses nothing of the plan, but the client contacts its provider.
-    func refreshLimits(using run: ClientRun = Bridge.run) async {
-        learn(try? await run(Request(action: "limits")).limits)
+    /// Asks the clients that can say, or one of them. This uses nothing of the plan, but the client contacts its provider.
+    func refreshLimits(of agent: Agent? = nil, using run: ClientRun = Bridge.run) async {
+        learn(try? await run(Request(action: "limits", agent: agent)).limits)
     }
 
     func learn(_ known: [String: PlanLimits]?) {

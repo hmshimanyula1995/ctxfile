@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { boundary, isSecret, secretFiles } from "../protection.js";
 import { claude } from "../providers/claude.js";
 import { codex } from "../providers/codex.js";
 import { clientAgent, providers } from "../providers/registry.js";
@@ -70,6 +71,8 @@ describe("what a typed question may do in a project", () => {
     expect(after(args, "--setting-sources")).toBe("user");
     expect(after(args, "--permission-mode")).toBe("acceptEdits");
     expect(args).toEqual(expect.arrayContaining(["Read(**/.env*)", "Edit(**/*.pem)", "Read(~/.ssh/**)"]));
+    for (const name of secretFiles) expect(isSecret(name.replaceAll("*", "x").replace(/^x\./, "a.")) || isSecret(name.replaceAll("*", ""))).toBe(true);
+    for (const name of ["vault.json*", "approval-key.json*"]) expect(args).toContain("Read(**/" + name + ")");
     expect(path.split(":")).toContain("/opt/homebrew/bin");
     expect(prompt).toContain("the tools the user set up for you");
   });
@@ -99,6 +102,80 @@ it("gives nobody a way around the client's own permissions", () => {
     const { args } = client.full!(turn);
     expect(args.join(" ")).not.toMatch(/bypass|dangerously|danger-full-access/i);
   }
+});
+
+describe("permissions the user set for Codex", () => {
+  const basis = (config: object) => codex.base!.read(JSON.stringify({ id: 2, result: { config } }));
+
+  it("are kept when they are stricter, and are the usual ones for a project otherwise", () => {
+    const like = (profile: string, asksFirst = false) => ({ profile, asksFirst });
+    expect(basis({})).toEqual(like(":workspace"));
+    expect(basis({ sandbox_mode: "read-only" })).toEqual(like(":read-only"));
+    expect(basis({ sandbox_mode: "danger-full-access", approval_policy: "never" })).toEqual(like(":workspace"));
+    expect(basis({ default_permissions: ":read-only", sandbox_mode: "danger-full-access" })).toEqual(like(":read-only"));
+    expect(basis({ default_permissions: ":danger-full-access", approval_policy: "untrusted" })).toEqual(like(":workspace", true));
+    const permissions = { mine: { extends: "base" }, base: { extends: ":workspace" }, open: { extends: ":danger-full-access" }, loop: { extends: "loop" }, bare: {} };
+    expect(basis({ default_permissions: "mine", permissions })).toEqual(like("mine"));
+    expect(basis({ default_permissions: "open", permissions })).toEqual(like(":workspace"));
+    // Nobody can tell what these allow.
+    for (const name of ["loop", "bare", "missing"]) expect(basis({ default_permissions: name, permissions })).toBe("none");
+    expect(codex.base!.read('{"id":2,"error":{"code":-32601}}')).toBe("none");
+    expect(codex.base!.read('{"method":"configWarning"}')).toBeUndefined();
+  });
+
+  it("aren't widened by what ctxfile adds", () => {
+    const args = (profile: string, asksFirst = false) => codex.full!({ prompt: "Fix", promptFile: () => "", root, edit: true, base: { profile, asksFirst } }).args.join("\n");
+    // Someone who wants to be asked before each command can't be asked here, so those stay refused.
+    expect([args("mine"), args("mine", true)].map((text) => text.includes('approval_policy="on-request"'))).toEqual([true, false]);
+    expect(args("mine")).toContain('permissions.ctxfile.extends="mine"');
+    expect(args("mine")).not.toContain('":root"="read"');
+    expect(args(":read-only")).toContain('permissions.ctxfile.extends=":read-only"');
+  });
+
+  it("have to be known before Codex starts", async () => {
+    const script = (config: string) => `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args[0] === "login") console.error("Logged in using ChatGPT");
+else if (args[0] === "debug") console.log(JSON.stringify({ models: [{ slug: "m", display_name: "M", visibility: "list", priority: 1 }] }));
+else if (args[0] === "app-server") process.stdin.once("data", () => { console.log(${JSON.stringify(config)}); process.exit(0); });
+else { require("node:fs").writeFileSync(process.env.HOME + "/seen", args.join("\\n")); console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "Done" } })); console.log(JSON.stringify({ type: "turn.completed" })); }`;
+    const run = (config: object) => {
+      writeFileSync(join(home, ".local/bin/codex"), script(JSON.stringify(config)), { mode: 0o700 });
+      return perform({ action: "subscription", agent: "chatgpt", text: "Fix", context: "", project: { root, access: "full" } }, { clientHome: home, request: () => Promise.reject(new Error("offline")) });
+    };
+    expect(await run({ id: 2, error: { code: -32601 } })).toEqual({ error: "client" });
+    expect(existsSync(join(home, "seen"))).toBe(false);
+    expect(await run({ id: 2, result: { config: { sandbox_mode: "read-only" } } })).toMatchObject({ text: "Done" });
+    expect(readFileSync(join(home, "seen"), "utf8")).toContain('permissions.ctxfile.extends=":read-only"');
+  });
+});
+
+it("closes the project's secrets in full mode too, and leaves the user's own servers their files", () => {
+  const rules = boundary(root, home, "claude", true);
+  expect(rules).toContain(join(home, ".ctxfile/undo"));
+  expect(rules).toContain('(subpath "' + root + '")');
+  expect(rules).not.toContain('"' + join(home, ".ssh") + '"');
+  expect(boundary(root, home, "claude")).toContain('"' + join(home, ".ssh") + '"');
+});
+
+// Only macOS has these limits.
+it.skipIf(process.platform !== "darwin")("refuses a program in full mode what is secret in the project, whatever it is called", async () => {
+  for (const name of [".env", "vault.json", "approval-key.json", "server.pem"]) writeFileSync(join(root, name), "hunter2");
+  writeFileSync(join(home, "outside.txt"), "hunter2");
+  symlinkSync(join(home, "outside.txt"), join(root, ".env.local"));
+  writeFileSync(
+    join(home, ".local/bin/claude"),
+    `#!${process.execPath}
+const fs = require("node:fs");
+if (process.argv.includes("status")) console.log(JSON.stringify({ loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty" }));
+else {
+  const open = (name) => { try { return fs.readFileSync(name, "utf8") === "" ? "empty" : "open"; } catch { return "closed"; } };
+  console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: ["cart.ts", ".env", "vault.json", "approval-key.json", "server.pem", ".env.local"].map(open).join(" ") }));
+}`,
+    { mode: 0o700 },
+  );
+  const answer = await perform({ action: "subscription", agent: "claude", text: "Fix", context: "", project: { root, access: "full" } }, { clientHome: home, request: () => Promise.reject(new Error("offline")) });
+  expect(answer).toEqual({ text: "empty closed closed closed closed closed" });
 });
 
 it("starts Codex with the user's set-up inside ctxfile's limits, and forgets that the project was trusted", () => {

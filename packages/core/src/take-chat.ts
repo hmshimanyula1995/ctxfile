@@ -45,14 +45,17 @@ export async function takeChat(config: ResolvedConfig, { homedir, from, except, 
   const others = SESSION_SOURCES.filter((tool) => !except.includes(tool));
   const allowed = others.filter((tool) => on.includes(tool));
   let tools: readonly SessionSource[] = from ? [from] : allowed;
+  // A chat can hold others that it took over. Each needs the user's leave too: for good, or with the answer below.
+  let earlier: readonly SessionSource[] = on;
   if (from ? !on.includes(from) : allowed.length === 0) {
     // Running the command is not yet a yes to reading: an agent can run commands too.
     if (!interactive) throw new Error(`you haven't let ctxfile read your chats in other tools. Allow it in your own terminal with: ctxfile sessions on${from ? ` ${from}` : ""}`);
     tools = from ? [from] : others;
     const where = from ? TOOL_NAMES[from] : "your other AI tools";
-    if (!(await confirm(`Read your newest chat about ${config.root} in ${where} and ${purpose}? Only this once; 'ctxfile sessions on' allows it for good.`))) return null;
+    if (!(await confirm(`Read your newest chat about ${config.root} in ${where}, with what it took over from other tools, and ${purpose}? Only this once; 'ctxfile sessions on' allows it for good.`))) return null;
+    earlier = SESSION_SOURCES;
   }
-  const handoff = await newestHandoff(config, tools, { maxTokens: tokens, hidden: privateSessions(config), homedir });
+  const handoff = await newestHandoff(config, tools, { maxTokens: tokens, hidden: privateSessions(config), earlier, homedir });
   if (!handoff) {
     throw new Error(`found no chat about ${config.root} in ${tools.map((tool) => TOOL_NAMES[tool]).join(", ")}. Run this in the folder where you had the chat, or name it with --root. Chats that belong to a private thread are not taken along`);
   }

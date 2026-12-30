@@ -17,7 +17,9 @@ Choose a folder with **Project**. The menu next to it says how far agents may go
 - **Change files**: they can also edit files in the project. They don’t get your own tools, and commands that Codex runs can only write in the project.
 - **Full agent**: Claude Code and Codex use the skills, servers and rules you set up in them. What you allowed there is allowed here, and everything else is refused. Hooks, servers and settings that come with the project don’t run.
 
-An answer lists the files that the agent changed. **Undo** puts them back exactly, with or without Git, for a week. Files that someone changed again since stay as they are. Undo covers files in the project that Git doesn’t ignore. It can’t take back what a command did elsewhere.
+Files in the project that hold secrets, such as `.env`, are closed to agents and their commands in every mode. In Full agent, servers you set up in Codex work outside these limits.
+
+An answer lists the files that changed while the agent worked. **Undo** puts them back exactly, with or without Git, for a week. If you edited a file yourself in that time, it is in the list too. Files that someone changed again since stay as they are. Undo covers files in the project that Git doesn’t ignore and that don’t hold secrets. It can’t take back what a command did elsewhere.
 
 ## Try a handoff
 

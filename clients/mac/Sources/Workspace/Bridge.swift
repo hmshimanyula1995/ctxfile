@@ -54,6 +54,7 @@ struct Reply: Decodable, Sendable {
     var limits: [String: PlanLimits]?
     var checkpoint: UUID?
     var changes: [FileChange]?
+    var changed: Int?
     /// Files that weren't put back, because someone changed them since.
     var kept: [String]?
     var registrations: [String: String]?

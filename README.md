@@ -102,7 +102,7 @@ ctxfile switch codex "write the missing tests"
 Opens Codex with the chat you just had in Claude Code, or any other tool ctxfile reads, and your Git changes. Nothing has to be saved first. It works for `claude`, `gemini` and `opencode` too, and `--print` writes the text to paste anywhere else. ctxfile asks before it reads a chat, unless you ran `ctxfile sessions on`.
 
 - **Two agents at once:** `ctxfile switch codex --worktree "try it with a cache"` gives the second agent a folder and a branch of its own, with your uncommitted changes.
-- **A second opinion:** `ctxfile ask codex,gemini "is the retry logic safe?"` asks several agents at the same time and prints their answers. They run in their read-only modes.
+- **A second opinion:** `ctxfile ask codex,gemini "is the retry logic safe?"` asks several agents at the same time and prints their answers. They can’t change your files, and files like `.env` are closed to them.
 
 Requires the release after 0.8.0. [Options](https://ctxfile.dev/docs/cli#switch)
 

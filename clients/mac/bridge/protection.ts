@@ -24,6 +24,8 @@ const secretNames = [
   ...[".env*", ".netrc", ".npmrc", "credentials", "credentials.json", ".credentials.json"],
   ...["*.pem", "*.key", "*.p8", "*.p12", "*.pfx", "*.ppk", "*.jks", "*.keystore"],
   ...["id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*"],
+  // ctxfile's own: what signs approvals in the user's name, and the token for the Sync vault.
+  ...["approval-key.json*", "vault.json*"],
 ];
 /** Whole folders of source code have such names too, so these are only about files wherever a client can tell. */
 const secretWords = ["*credentials*", "*Credentials*"];
@@ -146,24 +148,27 @@ export function overlap(one: string, other: string): boolean {
 /**
  * Limits for macOS to put around a client. It then refuses the protected files itself, no matter
  * how a client reads its own rules. A client that already limits itself this way can't be put in here.
- * It covers the whole client, so the one named here can still sign in.
+ * It covers the whole client, so the one named here can still sign in. With `own` the client brings the
+ * user's own servers, which may need what is in the home folder. Then only the project's files are closed.
  */
-export function boundary(root: string, home: string, client?: string): string {
+export function boundary(root: string, home: string, client?: string, own = false): string {
   const quoted = (path: string) => '"' + path.replace(/["\\]/g, "\\$&") + '"';
   const capitals = (pattern: string) => expression(pattern).replace(/[a-z]/g, (letter) => "[" + letter + letter.toUpperCase() + "]");
   const rules = (patterns: string[]) => patterns.map((pattern) => '(regex #"/' + capitals(pattern.toLowerCase()) + '$")').join(" ");
   const names = `${rules(secretNames)} (require-all (require-not (vnode-type DIRECTORY)) (require-any ${rules(secretWords)}))`;
   // Other projects have such files too. Clients keep what they sign in with in hidden folders and in Library.
   const beside = dirname(real(root));
-  const around = `(subpath ${quoted(within(real(home), beside) ? real(root) : beside)})`;
+  const around = `(subpath ${quoted(own || within(real(home), beside) ? real(root) : beside)})`;
   const elsewhere = `(require-all (subpath ${quoted(real(home))}) (require-not (regex #"^${literal(real(home))}/([.][^/]+|Library)/")))`;
   const others = Object.entries(signIns).flatMap(([name, file]) => (name === client ? [] : [join(real(home), file)]));
-  const closed = [...secretFolders.map((folder) => join(real(home), folder)), ...others, ...linkedFolders(home), ...places(root)];
+  const personal = [...secretFolders.map((folder) => join(real(home), folder)), ...others, ...linkedFolders(home)];
+  // The copies for undo hold what is in projects, and nothing but ctxfile reads them.
+  const closed = [...(own ? [join(real(home), ".ctxfile/undo")] : personal), ...places(root)];
   const folders = closed.map((path) => "(subpath " + quoted(path) + ")").join(" ");
   return [
     "(version 1)",
     "(allow default)",
-    `(deny file-read-data file-write* (require-all (require-any ${around} ${elsewhere}) (require-any ${names})))`,
+    `(deny file-read-data file-write* (require-all (require-any ${own ? around : around + " " + elsewhere}) (require-any ${names})))`,
     `(deny file-read-data file-write* ${folders})`,
   ].join("\n");
 }

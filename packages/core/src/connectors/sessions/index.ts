@@ -2,7 +2,8 @@ import os from "node:os";
 import { SESSION_SOURCES, sessionSources, type SessionSource } from "../../permissions.js";
 import type { ResolvedConfig } from "../../config.js";
 import { estimateTokens, TokenBudget, truncateToTokens } from "../../engine/tokens.js";
-import { keptHandover, type KeptHandover } from "../../kept-handovers.js";
+import { keptHandover, type HandoverPart } from "../../kept-handovers.js";
+import { realPath } from "../../paths.js";
 import type { SessionDigest } from "../../engine/types.js";
 import type { Connector } from "../types.js";
 import { createAiderConnector } from "./aider.js";
@@ -15,9 +16,6 @@ import { createHermesConnector } from "./hermes.js";
 import { createOpenClawConnector } from "./openclaw.js";
 import { createOpenCodeConnector } from "./opencode.js";
 
-/** A handoff needs how a chat began, so more of a Codex file is read than for a digest. */
-const HANDOFF_TAIL_BYTES = 32 * 1024 * 1024;
-
 interface ReadOptions {
   maxSessions?: number;
   maxTokensPerSession?: number;
@@ -27,7 +25,8 @@ interface ReadOptions {
 const CREATE: Record<SessionSource, (options?: ReadOptions) => Connector> = {
   "claude-code": (options) => createClaudeCodeConnector(options),
   cursor: (options) => createCursorConnector(options),
-  codex: (options) => createCodexConnector({ ...options, ...(options?.digest ? { maxTailBytes: HANDOFF_TAIL_BYTES } : {}) }),
+  // A handoff needs how a chat began, so all of the file is read and not only its end.
+  codex: (options) => createCodexConnector({ ...options, ...(options?.digest ? { maxTailBytes: Infinity } : {}) }),
   opencode: (options) => createOpenCodeConnector(options),
   gemini: (options) => createGeminiConnector(options),
   aider: (options) => createAiderConnector(options),
@@ -73,14 +72,16 @@ export interface Handoff extends SessionDigest {
   tool: SessionSource;
   /** What the user asked first, as text nobody has cleaned up. */
   opening: string;
-  /** The chat this one took over with 'ctxfile switch'. */
-  before: KeptHandover | null;
+  /** The chats this one took over with 'ctxfile switch', oldest first; only those the user lets out. */
+  before: HandoverPart[];
 }
 
 export interface HandoffOptions {
   maxTokens: number;
   /** The sessions of private threads, which are given to nobody. */
   hidden: ReadonlySet<string>;
+  /** Tools whose chats may be given out as part of one that took them over. */
+  earlier: readonly SessionSource[];
   homedir?: string;
 }
 
@@ -89,8 +90,21 @@ export const QUESTION = "A question from ctxfile ask.";
 
 /** Of the room for a chat, what the one before it may take. */
 const SHARE_BEFORE = 1 / 3;
-/** How many chats in a tool may turn out to be no use before it's given up. */
-const SPARE = 5;
+/** How many chats of a tool are looked at: at first the newest, and more only while all of them are no use. */
+const [FIRST_LOOK, LAST_LOOK] = [1, 512];
+
+/** The newest turns of the earlier chats, each with where it was. */
+function earlierChats(parts: HandoverPart[], room: number): HandoverPart[] {
+  let left = room;
+  const kept: HandoverPart[] = [];
+  for (const part of [...parts].reverse()) {
+    const { text } = truncateToTokens(part.chat, left);
+    if (text === "" || left <= 0) break;
+    kept.unshift({ ...part, chat: text });
+    left -= estimateTokens(text);
+  }
+  return kept;
+}
 
 const lastActive = ({ lastActiveAt }: SessionDigest): number => Date.parse(lastActiveAt ?? "") || 0;
 
@@ -102,12 +116,19 @@ const lastActive = ({ lastActiveAt }: SessionDigest): number => Date.parse(lastA
 export async function newestHandoff(
   config: ResolvedConfig,
   tools: readonly SessionSource[],
-  { maxTokens, hidden, homedir = os.homedir() }: HandoffOptions
+  { maxTokens, hidden, earlier, homedir = os.homedir() }: HandoffOptions
 ): Promise<Handoff | null> {
   const found: Handoff[] = [];
   const failures: unknown[] = [];
-  for (const tool of tools) {
-    const chats = new Map<string, Pick<Handoff, "opening" | "before">>();
+  const root = realPath(config.root);
+  /** A private chat can lie at the root of others, so with one of those nothing of the row is given out. */
+  const allowed = (parts: HandoverPart[]): HandoverPart[] =>
+    parts.some(({ session }) => hidden.has(session)) ? [] : parts.filter(({ tool }) => earlier.includes(tool));
+
+  /** The newest chat of a tool among this many, or whether looking at more could find one. */
+  const look = async (tool: SessionSource, maxSessions: number): Promise<Handoff | "more" | null> => {
+    const chats: (Pick<Handoff, "opening" | "before"> & { text: string })[] = [];
+    // The connector gets a number in place of the text, since two chats can read the same.
     const digest = (turns: Turn[], room: number): string => {
       const [first, ...later] = turns;
       const kept = first ? keptHandover(homedir, first.text) : null;
@@ -115,27 +136,34 @@ export async function newestHandoff(
       const text = first && kept
         ? buildHandoff([{ ...first, text: kept.request }, ...later], Math.floor(room * (1 - SHARE_BEFORE)))
         : buildHandoff(turns, room);
-      const before = kept && !kept.sessions.some((id) => hidden.has(id)) ? kept : null;
-      chats.set(text, { opening: before?.title ?? kept?.request ?? first?.text ?? "", before });
-      return text;
+      const before = kept?.roots.some((own) => realPath(own) === root) ? allowed(kept.parts) : [];
+      chats.push({ text, opening: (before.length > 0 ? kept?.title : kept?.request) ?? first?.text ?? "", before });
+      return `handoff:${chats.length - 1}`;
     };
+    const connector = CREATE[tool]({ maxSessions, maxTokensPerSession: maxTokens, digest });
+    if (!connector.isEnabled(config)) return null;
+    const { sessions = [] } = await connector.snapshot({ config, budget: new TokenBudget(maxTokens) });
+    const useful = sessions.flatMap((session): Handoff[] => {
+      const chat = chats[Number(/^handoff:(\d+)$/.exec(session.digest)?.[1] ?? NaN)];
+      if (!chat || hidden.has(session.sessionId) || chat.opening.startsWith(QUESTION)) return [];
+      return [{ ...session, tool, digest: chat.text, opening: chat.opening, before: chat.before }];
+    });
+    const newest = useful.sort((a, b) => lastActive(b) - lastActive(a))[0];
+    return newest ?? (sessions.length >= maxSessions ? "more" : null);
+  };
+
+  for (const tool of tools) {
     try {
-      const connector = CREATE[tool]({ maxSessions: hidden.size + SPARE, maxTokensPerSession: maxTokens, digest });
-      if (!connector.isEnabled(config)) continue;
-      const { sessions = [] } = await connector.snapshot({ config, budget: new TokenBudget(maxTokens) });
-      for (const session of sessions) {
-        const chat = chats.get(session.digest);
-        if (chat && !hidden.has(session.sessionId) && !chat.opening.startsWith(QUESTION)) found.push({ ...session, tool, ...chat });
-      }
+      let chat: Handoff | "more" | null = "more";
+      for (let many = FIRST_LOOK; chat === "more" && many <= LAST_LOOK; many *= 8) chat = await look(tool, many);
+      if (chat !== null && chat !== "more") found.push(chat);
     } catch (error) {
       failures.push(error);
     }
   }
   if (found.length === 0 && failures.length > 0) throw failures[0];
   const newest = found.sort((a, b) => lastActive(b) - lastActive(a))[0];
-  if (!newest) return null;
-  const { before } = newest;
-  return before ? { ...newest, before: { ...before, chat: truncateToTokens(before.chat, Math.floor(maxTokens * SHARE_BEFORE)).text } } : newest;
+  return newest ? { ...newest, before: earlierChats(newest.before, Math.floor(maxTokens * SHARE_BEFORE)) } : null;
 }
 
 /** Tools that have chats on this computer, as far as can be told without reading any. */

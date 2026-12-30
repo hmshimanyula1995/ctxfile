@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { perform, type DesktopServices } from "../service.js";
+import { changes, checkpoint, restore } from "../undo.js";
 
 let base: string;
 let root: string;
@@ -66,7 +67,7 @@ describe.each([["with Git", true], ["without Git", false]])("taking back an agen
   it("names what changed, puts it back exactly, and can do it again", async () => {
     const id = await take();
     work();
-    expect(await see(id)).toEqual({ changes: everything });
+    expect(await see(id)).toEqual({ changes: everything, changed: 5 });
     const status = versioned ? git("status", "--porcelain") : "";
     expect(await back(id)).toEqual({ kept: [] });
     expect(read("src/cart.ts")).toBe("export const total = 1;\r\n");
@@ -99,10 +100,10 @@ describe.each([["with Git", true], ["without Git", false]])("taking back an agen
     let id = await take();
     put("src/cart.ts", "export const total = 7;\r\n");
     utimesSync(join(root, "src/cart.ts"), mtime, mtime);
-    expect(await see(id)).toEqual({ changes: [{ path: "src/cart.ts", kind: "changed" }] });
+    expect((await see(id)).changes).toEqual([{ path: "src/cart.ts", kind: "changed" }]);
     id = await take();
     put("src/cart.ts", "export const total = 7;\r\n");
-    expect(await see(id)).toEqual({ changes: [] });
+    expect(await see(id)).toEqual({ changes: [], changed: 0 });
     expect(readdirSync(join(base, "cache/undo"))).toHaveLength(1);
   });
 
@@ -113,7 +114,7 @@ describe.each([["with Git", true], ["without Git", false]])("taking back an agen
     const found = (text: string) => spawnSync("grep", ["-rq", text, join(base, "cache/undo")]).status === 0;
     expect([found("total = 1"), found("hunter2"), found("deploy.pem")]).toEqual([true, false, false]);
     put(".env", "KEY=changed");
-    expect(await see(id)).toEqual({ changes: [] });
+    expect((await see(id)).changes).toEqual([]);
   });
 
   it("writes nothing outside the project when a folder became a link", async () => {
@@ -127,6 +128,148 @@ describe.each([["with Git", true], ["without Git", false]])("taking back an agen
   });
 });
 
+describe("an agent that turns the project around", () => {
+  it("replaces a file by a folder with its name, and a folder by a file", async () => {
+    put("a", "file\n");
+    put("b/c/deep.ts", "deep\n");
+    const id = await take();
+    rmSync(join(root, "a"));
+    put("a/b/new.ts", "new\n");
+    rmSync(join(root, "b"), { recursive: true });
+    put("b", "now a file\n");
+    expect((await see(id)).changes?.map(({ path, kind }) => path + " " + kind)).toEqual(["a removed", "a/b/new.ts added", "b added", "b/c/deep.ts removed"]);
+    expect(await back(id)).toEqual({ kept: [] });
+    expect([read("a"), read("b/c/deep.ts")]).toEqual(["file\n", "deep\n"]);
+    expect(await back(id, true)).toEqual({ kept: [] });
+    expect([read("a/b/new.ts"), read("b")]).toEqual(["new\n", "now a file\n"]);
+  });
+
+  it("keeps the old file set aside when something else is in the new folder by now", async () => {
+    put("a", "file\n");
+    const id = await take();
+    rmSync(join(root, "a"));
+    put("a/new.ts", "new\n");
+    await see(id);
+    put("a/mine.ts", "mine\n");
+    expect(await back(id)).toEqual({ kept: ["a"] });
+    expect(read("a/mine.ts")).toBe("mine\n");
+  });
+
+  it("only changes who may read a file", async () => {
+    put("notes.txt", "x\n", 0o644);
+    const id = await take();
+    chmodSync(join(root, "notes.txt"), 0o666);
+    expect(await see(id)).toEqual({ changed: 1, changes: [{ path: "notes.txt", kind: "changed" }] });
+    // The user closes it by hand. Undo must not open it again.
+    chmodSync(join(root, "notes.txt"), 0o600);
+    expect(await back(id)).toEqual({ kept: ["notes.txt"] });
+    expect(statSync(join(root, "notes.txt")).mode & 0o777).toBe(0o600);
+  });
+
+  it("puts a link in place of a folder, and nothing behind it is read or copied", async () => {
+    const outside = join(base, "outside");
+    mkdirSync(outside);
+    writeFileSync(join(outside, "cart.ts"), "somebody else's\n");
+    put("src/cart.ts", "ours\n");
+    git("init", "-q");
+    git("add", "-A");
+    const id = await take();
+    rmSync(join(root, "src"), { recursive: true });
+    symlinkSync(outside, join(root, "src"));
+    expect((await see(id)).changes).toEqual([{ path: "src", kind: "added" }, { path: "src/cart.ts", kind: "removed" }]);
+    expect(spawnSync("grep", ["-rq", "somebody else", join(base, "cache/undo")]).status).toBe(1);
+    expect(await back(id)).toEqual({ kept: [] });
+    expect([read("src/cart.ts"), readFileSync(join(outside, "cart.ts"), "utf8")]).toEqual(["ours\n", "somebody else's\n"]);
+    // The same when the link was there before.
+    const before = await take();
+    rmSync(join(root, "src"), { recursive: true });
+    symlinkSync(outside, join(root, "src"));
+    git("status");
+    expect(await take()).toBeDefined();
+    expect(spawnSync("grep", ["-rq", "somebody else", join(base, "cache/undo")]).status).toBe(1);
+    expect(before).toBeDefined();
+  });
+});
+
+const blind = (folder: string) => {
+  writeFileSync(join(folder, "case"), "");
+  const found = existsSync(join(folder, "CASE"));
+  rmSync(join(folder, "case"));
+  return found;
+};
+// On a Mac, and here with CASE_BLIND set to a folder on such a disk.
+const place = process.env.CASE_BLIND ?? tmpdir();
+it.skipIf(!blind(place)).each([[true], [false]])("follows a file whose name only changes its capitals (Git: %s)", async (versioned) => {
+  rmSync(base, { recursive: true, force: true });
+  base = realpathSync(mkdtempSync(join(place, "ctxfile-undo-")));
+  root = join(base, "shop");
+  mkdirSync(root);
+  put("src/cart.ts", "ours\n");
+  if (versioned) {
+    git("init", "-q");
+    git("add", "-A");
+  }
+  const id = await take();
+  renameSync(join(root, "src/cart.ts"), join(root, "src/Cart.ts"));
+  const { changes } = await see(id);
+  expect(changes?.map(({ path, kind }) => path + " " + kind).sort()).toEqual(["src/Cart.ts added", "src/cart.ts removed"]);
+  expect(await back(id)).toEqual({ kept: [] });
+  expect([readdirSync(join(root, "src")), read("src/cart.ts")]).toEqual([["cart.ts"], "ours\n"]);
+  expect(await back(id, true)).toEqual({ kept: [] });
+  expect([readdirSync(join(root, "src")), read("src/Cart.ts")]).toEqual([["Cart.ts"], "ours\n"]);
+});
+
+it("sets nothing aside when Git can't tell what to leave out", async () => {
+  mkdirSync(join(root, ".git"));
+  put(".gitignore", "data/\n");
+  put("data/customers.csv", "years of work\n");
+  expect(await perform({ action: "checkpoint", root }, services)).toEqual({ error: "undo" });
+  expect(readdirSync(join(base, "cache/undo"))).toEqual([]);
+});
+
+it("doesn't copy chats that a tool keeps in the project", async () => {
+  put(".aider.chat.history.md", "hello\n");
+  put("a.ts", "x\n");
+  const id = await take();
+  expect(spawnSync("grep", ["-rq", "hello", join(base, "cache/undo")]).status).toBe(1);
+  put(".aider.chat.history.md", "hello again\n");
+  expect((await see(id)).changes).toEqual([]);
+});
+
+it("copies no more than its limit, before and after", async () => {
+  const store = join(base, "undo");
+  put("a.txt", "12345");
+  expect(await checkpoint(root, store, { files: 10, bytes: 4 })).toBeUndefined();
+  expect(await checkpoint(root, store, { files: 0, bytes: 99 })).toBeUndefined();
+  const id = (await checkpoint(root, store, { files: 10, bytes: 10 }))!;
+  put("a.txt", "x");
+  put("huge.txt", "y".repeat(50));
+  expect((await changes(id, root, store, { files: 10, bytes: 10 })).map(({ path }) => path)).toEqual(["a.txt", "huge.txt"]);
+  expect(spawnSync("grep", ["-rq", "yyy", store]).status).toBe(1);
+  expect(await restore(id, root, store)).toEqual([]);
+  expect([read("a.txt"), existsSync(join(root, "huge.txt"))]).toEqual(["12345", false]);
+  // It wasn't copied, so it can't come back, and that is said.
+  expect(await restore(id, root, store, true)).toEqual(["huge.txt"]);
+});
+
+it("clears away only what it made", async () => {
+  const store = join(base, "cache/undo");
+  const id = "7e9b1c52-4c0d-4e6b-9f6a-2b1d3c4e5f60";
+  const old = new Date(Date.now() - 30 * 86_400_000);
+  for (const name of [id, "7e9b1c52-4c0d-4e6b-9f6a-2b1d3c4e5f61", "mine"]) {
+    mkdirSync(join(store, name, "before"), { recursive: true });
+    if (name !== id) writeFileSync(join(store, name, "notes.txt"), "mine");
+    utimesSync(join(store, name), old, old);
+  }
+  await take();
+  expect(existsSync(join(store, id))).toBe(false);
+  expect(existsSync(join(store, "mine/notes.txt")) && existsSync(join(store, "7e9b1c52-4c0d-4e6b-9f6a-2b1d3c4e5f61/notes.txt"))).toBe(true);
+  rmSync(store, { recursive: true });
+  mkdirSync(join(base, "elsewhere"));
+  symlinkSync(join(base, "elsewhere"), store);
+  expect(await perform({ action: "checkpoint", root }, services)).toEqual({ error: "undo" });
+});
+
 it("never takes files for new that Git ignored until the agent changed .gitignore", async () => {
   git("init", "-q");
   put(".gitignore", "data/\nnotes.local\n");
@@ -135,7 +278,7 @@ it("never takes files for new that Git ignored until the agent changed .gitignor
   const id = await take();
   put(".gitignore", "");
   put("data/more.csv", "also mine\n");
-  expect(await see(id)).toEqual({ changes: [{ path: ".gitignore", kind: "changed" }] });
+  expect((await see(id)).changes).toEqual([{ path: ".gitignore", kind: "changed" }]);
   expect(await back(id)).toEqual({ kept: [] });
   expect([read("data/customers.csv"), read("notes.local"), read(".gitignore")]).toEqual(["years of work\n", "mine\n", "data/\nnotes.local\n"]);
 });

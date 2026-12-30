@@ -381,14 +381,18 @@ export function createServerForRuntime(
   const takeOver = async (from: SessionSource) => {
     const tool = TOOL_NAMES[from];
     if (surface !== "stdio") return fail(`Chats in ${tool} stay on the user's computer. Use a thread saved with save_session.`);
-    if (!sessionSources(config.root, options.local?.homedir).includes(from)) {
+    if (!runtime.sessions) return fail("Chats in other tools are switched off in this run.");
+    // Private threads are named there, so without it nobody could tell.
+    if (ingest === null) return fail(`Chats in ${tool} are unavailable: the local store is disabled in this run.`);
+    const allowedTools = sessionSources(config.root, options.local?.homedir);
+    if (!allowedTools.includes(from)) {
       return fail(`The user hasn't let ctxfile read their chats in ${tool}. Only they can, in their own terminal: ctxfile sessions on ${from}`);
     }
     let handoff: Handoff | null;
     try {
       // When it can't be told what is private, this fails, and nothing is given.
-      const hidden = new Set(ingest?.privateSessionIds(config.root));
-      handoff = await newestHandoff(config, [from], { maxTokens: HANDOVER_TOKENS, hidden, homedir: options.local?.homedir });
+      const hidden = new Set(ingest.privateSessionIds(config.root));
+      handoff = await newestHandoff(config, [from], { maxTokens: HANDOVER_TOKENS, hidden, earlier: allowedTools, homedir: options.local?.homedir });
     } catch (error) {
       if (error instanceof UserError) return fail(error.message);
       console.error(`ctxfile: could not read the chats in ${tool}: ${error instanceof Error ? error.message : String(error)}`);

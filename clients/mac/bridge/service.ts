@@ -58,7 +58,9 @@ interface Result extends SessionResult, UnifiedResult, CloudResult {
   limits?: Partial<Record<Agent, PlanLimits>>;
   /** By this, what an agent changes afterwards can be taken back. Missing when the project is too large for that. */
   checkpoint?: string;
+  /** The first of them. `changed` says how many there are. */
   changes?: FileChange[];
+  changed?: number;
   /** Files that weren't put back, because someone changed them since. */
   kept?: string[];
   error?:
@@ -108,7 +110,7 @@ const schema = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("login"), agent: clientAgent }),
   z.strictObject({ action: z.literal("install"), agent: clientAgent }),
   z.strictObject({ action: z.literal("signIn"), agent: clientAgent }),
-  z.strictObject({ action: z.literal("limits") }),
+  z.strictObject({ action: z.literal("limits"), agent: clientAgent.optional() }),
   z.strictObject({
     action: z.literal("subscription"),
     agent: clientAgent,
@@ -436,7 +438,7 @@ export async function perform(raw: unknown, services: DesktopServices): Promise<
   if (input.action === "install") return stoppable((signal) => install({ agent: input.agent, home, signal, request: services.request }));
   if (input.action === "signIn") return stoppable((signal) => signIn({ agent: input.agent, home, signal }));
   if (input.action === "limits") {
-    const known = await stoppable((signal) => Promise.all(clientAgent.options.map(async (agent) => [agent, await limits({ agent, home, signal })] as const)));
+    const known = await stoppable((signal) => Promise.all((input.agent ? [input.agent] : clientAgent.options).map(async (agent) => [agent, await limits({ agent, home, signal })] as const)));
     return { limits: Object.fromEntries(known.filter(([, plan]) => plan !== undefined)) };
   }
   if (input.action === "subscription") {
@@ -470,7 +472,10 @@ export async function perform(raw: unknown, services: DesktopServices): Promise<
     try {
       const root = projectRoot(input.root);
       if (input.action === "checkpoint") return { checkpoint: await checkpoint(root, store) };
-      if (input.action === "changes") return { changes: await changes(input.checkpoint, root, store) };
+      if (input.action === "changes") {
+        const all = await changes(input.checkpoint, root, store);
+        return { changes: all.slice(0, 500), changed: all.length };
+      }
       return { kept: await restore(input.checkpoint, root, store, input.again) };
     } catch {
       console.error("Files couldn’t be set aside or put back");

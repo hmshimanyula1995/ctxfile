@@ -2,7 +2,7 @@ import { homedir } from "node:os";
 import { dirname } from "node:path";
 import { z } from "zod";
 import { linkedFolders, places, real, secretFiles, secretFilesAround, secretFolders, signIns } from "../protection.js";
-import { chat, CONTROL_WAIT, modelArgs, type PlanLimits, type PlanWindow, type ProviderAdapter } from "./contract.js";
+import { chat, CONTROL_WAIT, modelArgs, type OwnRules, type PlanLimits, type PlanWindow, type ProviderAdapter, type Question } from "./contract.js";
 
 const event = z.object({
   type: z.string(),
@@ -53,11 +53,53 @@ function limitsOf(line: string): PlanLimits | "none" | undefined {
   }
 }
 
-const question = [
-  { id: 1, method: "initialize", params: { clientInfo: { name: "ctxfile", title: "ctxfile", version: "0" } } },
-  { method: "initialized" },
-  { id: 2, method: "account/rateLimits/read", params: null },
-];
+/** Codex answers questions like an editor's as long as its input is open. */
+const asked = <T>(method: string, params: object | null, read: Question<T>["read"]): Question<T> => ({
+  args: ["app-server", "--listen", "stdio://", ...["hooks", "plugins", "apps"].flatMap((feature) => ["--disable", feature])],
+  input: [
+    { id: 1, method: "initialize", params: { clientInfo: { name: "ctxfile", title: "ctxfile", version: "0" } } },
+    { method: "initialized" },
+    { id: 2, method, params },
+  ]
+    .map((row) => JSON.stringify(row) + "\n")
+    .join(""),
+  read,
+});
+
+const profile = z.object({ extends: z.string().nullish() });
+const ownSettings = z.object({
+  id: z.literal(2),
+  result: z.object({
+    config: z.object({
+      approval_policy: z.unknown().optional(),
+      default_permissions: z.string().nullish(),
+      sandbox_mode: z.string().nullish(),
+      permissions: z.record(z.string(), profile).nullish(),
+    }),
+  }),
+});
+const [READ_ONLY, WORKSPACE] = [":read-only", ":workspace"];
+
+/**
+ * The permissions the user chose for Codex themselves, which may forbid more than changing files needs. Where
+ * they allow everything, or nothing is set, it is the usual profile for a project.
+ */
+function basis(line: string): OwnRules | "none" | undefined {
+  try {
+    const row: unknown = JSON.parse(line);
+    if (!z.object({ id: z.literal(2) }).safeParse(row).success) return;
+    const config = ownSettings.safeParse(row).data?.result.config;
+    if (!config) return "none";
+    const chosen = config.default_permissions ?? (config.sandbox_mode === "read-only" ? READ_ONLY : WORKSPACE);
+    let end: string | null | undefined = chosen;
+    for (let steps = 0; end && !end.startsWith(":") && steps < 20; steps += 1) end = config.permissions?.[end]?.extends;
+    const asksFirst = config.approval_policy === "untrusted";
+    if (end === READ_ONLY || end === WORKSPACE) return { profile: chosen, asksFirst };
+    return end?.startsWith(":") ? { profile: WORKSPACE, asksFirst } : "none";
+  } catch {
+    return;
+  }
+}
 
 function read(line: string) {
   try {
@@ -71,17 +113,18 @@ function read(line: string) {
 const literally = (folder: string) => folder.replace(/[*?[\]{}\\!]/g, "?");
 
 /** Codex sets its own limits on macOS and Linux. This adds the protected files to its usual ones. */
-function limits(root: string, edit: boolean) {
+function limits(root: string, edit: boolean, base = edit ? WORKSPACE : READ_ONLY) {
   const denied = (names: string[]) => names.map((name) => JSON.stringify(name) + '="deny"');
   const inside = denied(secretFiles.map((name) => "**/" + name));
   // It may read outside the project, so this has to hold for other projects too. Linux would search
   // all of these folders before every turn.
   const around = process.platform === "darwin" ? [...new Set([real(homedir()), real(dirname(root))])].filter((folder) => folder !== "/") : [];
   const beside = denied(around.flatMap((folder) => secretFilesAround(root).map((name) => literally(folder) + "/**/" + name)));
-  const files = ['":root"="read"', ...beside, '":workspace_roots"={' + inside.join(",") + "}", ...denied([...[...secretFolders, ...Object.values(signIns)].map((path) => "~/" + path), ...linkedFolders(), ...places(root)])];
+  // A profile of the user's own says itself what may be read.
+  const files = [...(base.startsWith(":") ? ['":root"="read"'] : []), ...beside, '":workspace_roots"={' + inside.join(",") + "}", ...denied([...[...secretFolders, ...Object.values(signIns)].map((path) => "~/" + path), ...linkedFolders(), ...places(root)])];
   return [
     'default_permissions="ctxfile"',
-    'permissions.ctxfile.extends=":' + (edit ? "workspace" : "read-only") + '"',
+    "permissions.ctxfile.extends=" + JSON.stringify(base),
     "permissions.ctxfile.filesystem={" + files.join(",") + "}",
   ].flatMap((setting) => ["-c", setting]);
 }
@@ -115,11 +158,8 @@ export const codex: ProviderAdapter = {
     hosts: ["chatgpt.com", "releases.openai.com"],
     environment: { CODEX_NON_INTERACTIVE: "1" },
   },
-  limits: {
-    args: ["app-server", "--listen", "stdio://", ...["hooks", "plugins", "apps"].flatMap((feature) => ["--disable", feature])],
-    input: question.map((row) => JSON.stringify(row) + "\n").join(""),
-    read: limitsOf,
-  },
+  limits: asked("account/rateLimits/read", null, limitsOf),
+  base: asked("config/read", { includeLayers: false }, basis),
   coding: (server, prompt) => [
     "--sandbox",
     "workspace-write",
@@ -193,13 +233,16 @@ export const codex: ProviderAdapter = {
   }),
   // Codex reads settings from a project only when the user trusts it, and those can start programs. This
   // forgets that trust for the one run. The dotted form of the setting would add to the list instead.
-  full: ({ prompt, model, root }) => ({
+  full: ({ prompt, model, root, base }) => ({
     input: prompt,
     args: [
       "exec",
       "--skip-git-repo-check",
       "--ephemeral",
-      ...limits(root, true),
+      ...limits(root, true, base?.profile),
+      // In a project without trust Codex would ask before nearly every command, and nobody is there to answer.
+      // This way commands run within the limits above, and a wish to go beyond them is refused.
+      ...(base?.asksFirst ? [] : ["-c", 'approval_policy="on-request"']),
       "-c",
       "projects={" + JSON.stringify(root) + '={trust_level="untrusted"}}',
       "--cd",

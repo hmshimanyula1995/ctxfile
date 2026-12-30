@@ -49,12 +49,13 @@ struct FileChange: Codable, Equatable, Identifiable, Sendable {
 struct FileChanges: Codable, Equatable, Sendable {
     let root: String
     let checkpoint: UUID
+    /// The first ones, when there are very many.
     let files: [FileChange]
+    var total: Int? = nil
     var undone: Bool? = nil
-    var title: String {
-        let count = files.count == 1 ? "1 file" : "\(files.count) files"
-        return undone == true ? "Changes to \(count) undone" : "Changed " + count
-    }
+    var count: Int { total ?? files.count }
+    var amount: String { count == 1 ? "1 file" : "\(count) files" }
+    var title: String { undone == true ? "Changes to \(amount) undone" : "Changed " + amount }
 }
 
 extension WorkspaceModel {
@@ -77,11 +78,25 @@ extension WorkspaceModel {
         projectAccess = saved.compactMapValues(ProjectAccess.init)
     }
 
-    /// Sets the project's files aside before an agent changes any. When that isn't possible the person hears it
-    /// first, and only the next try goes on without.
+    /// What each participant can do in the project, for the review before sending. An API connection has no way in.
+    var accessReview: [String] {
+        guard let work = projectWork else { return [] }
+        let folder = URL(fileURLWithPath: work.root).lastPathComponent
+        let inside = participants.filter { !useAPI.contains($0) }
+        let helpers = inside.filter { $0 != lead }.map(\.name)
+        let own = lead.flatMap { inside.contains($0) ? work.access.explanation(for: $0.name, in: folder) : nil }
+        return [own, helpers.isEmpty ? nil : ProjectAccess.read.explanation(for: helpers.joined(separator: " and "), in: folder)].compactMap { $0 }
+    }
+
+    /// Sets the project's files aside before an agent changes any. When there are too many the person hears it
+    /// first, and only the next try goes on without. After any other trouble nothing is changed at all.
     func protect(_ work: ProjectWork?, using run: ClientRun) async throws -> UUID? {
         guard let work, work.access.changesFiles else { return nil }
-        let checkpoint = try? await run(Request(action: "checkpoint", root: work.root)).checkpoint
+        let checkpoint: UUID?
+        do { checkpoint = try await run(Request(action: "checkpoint", root: work.root)).checkpoint } catch {
+            try Task.checkCancellation()
+            throw WorkspaceFailure.noCheckpoint
+        }
         try Task.checkCancellation()
         if checkpoint == nil, unprotected.insert(work.root).inserted { throw WorkspaceFailure.noUndo }
         return checkpoint
@@ -91,8 +106,12 @@ extension WorkspaceModel {
     func changes(since checkpoint: UUID?, in work: ProjectWork?, using run: @escaping ClientRun) async -> FileChanges? {
         guard let checkpoint, let work else { return nil }
         let request = Request(action: "changes", root: work.root, checkpoint: checkpoint)
-        let files = await Task { try? await run(request).changes }.value ?? []
-        return files.isEmpty ? nil : FileChanges(root: work.root, checkpoint: checkpoint, files: files)
+        guard let reply = await Task(operation: { try? await run(request) }).value, let files = reply.changes else {
+            // Silence would read as "nothing changed".
+            notice = WorkspaceFailure.changesUnknown.message
+            return nil
+        }
+        return files.isEmpty ? nil : FileChanges(root: work.root, checkpoint: checkpoint, files: files, total: reply.changed)
     }
 
     /// Takes back what an agent changed for this message, or does it again.
@@ -106,7 +125,7 @@ extension WorkspaceModel {
             do {
                 let request = Request(action: "restore", root: changes.root, checkpoint: changes.checkpoint, again: again ? true : nil)
                 let kept = try await run(request).kept ?? []
-                if kept.count < changes.files.count, let index = active.messages.firstIndex(where: { $0.id == id }) {
+                if kept.count < changes.count, let index = active.messages.firstIndex(where: { $0.id == id }) {
                     active.messages[index].changes?.undone = !again
                     persist()
                 }
@@ -152,6 +171,7 @@ struct ChangedFiles: View {
     let message: UUID
     let changes: FileChanges
     @State private var expanded = false
+    @State private var confirming = false
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -161,14 +181,20 @@ struct ChangedFiles: View {
                         Label(file.path, systemImage: symbol(file.kind)).lineLimit(1).truncationMode(.middle)
                             .accessibilityLabel(file.path + ", " + file.kind.rawValue)
                     }
-                    if changes.files.count > 50 { Text("and \(changes.files.count - 50) more") }
+                    if changes.count > 50 { Text("and \(changes.count - 50) more") }
                 }.font(.callout).foregroundStyle(.secondary).padding(.top, 6).frame(maxWidth: .infinity, alignment: .leading)
             } label: {
                 Text(changes.title).font(.callout.weight(.medium))
             }
             Button(changes.undone == true ? "Redo" : "Undo", systemImage: changes.undone == true ? "arrow.uturn.forward" : "arrow.uturn.backward") {
-                model.toggleChanges(message)
+                if changes.undone == true { model.toggleChanges(message) } else { confirming = true }
             }.disabled(model.locked).help(changes.undone == true ? "Bring these changes back" : "Put these files back as they were")
+        }
+        // ctxfile knows what changed in that time, and not by whom.
+        .confirmationDialog("Put \(changes.amount) back?", isPresented: $confirming) {
+            Button("Undo changes") { model.toggleChanges(message) }
+        } message: {
+            Text("This takes back every change in the list, also ones that you or another program made while the agent worked. Files changed again since then stay as they are.")
         }
     }
 

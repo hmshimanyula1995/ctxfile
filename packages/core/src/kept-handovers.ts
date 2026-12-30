@@ -1,6 +1,7 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { SESSION_SOURCES, type SessionSource } from "./permissions.js";
+import { z } from "zod";
+import { SESSION_SOURCES } from "./permissions.js";
 
 /**
  * What 'ctxfile switch' gave to an agent. That agent's own chat begins with
@@ -8,24 +9,39 @@ import { SESSION_SOURCES, type SessionSource } from "./permissions.js";
  * again, the next agent still learns how it all began. Only this user can read it.
  */
 
-export interface KeptHandover {
-  tool: SessionSource;
-  /** The chat it holds and those that one took over, so none is given on after it became private. */
-  sessions: string[];
-  title: string;
+const part = z.object({ tool: z.enum(SESSION_SOURCES), session: z.string(), chat: z.string() });
+const kept = z.object({
+  /** The project, and the agent's own folder if it got one. It is given on nowhere else. */
+  roots: z.array(z.string()).min(1),
+  title: z.string(),
   /** What the user asked the agent to do with it. */
-  request: string;
-  chat: string;
-}
+  request: z.string(),
+  /** The chats, oldest first. Each says where it comes from, so that none is given on without leave. */
+  parts: z.array(part).min(1),
+});
+/** One chat of those that led up to this one. */
+export type HandoverPart = z.infer<typeof part>;
+export type KeptHandover = z.infer<typeof kept>;
 
 const folderOf = (homedir: string): string => path.join(homedir, ".ctxfile", "switch");
 const KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 
-function sweep(folder: string): void {
-  for (const name of readdirSync(folder)) {
-    const old = path.join(folder, name);
+const NAME = /^chat-[A-Za-z0-9]{6}$/;
+const FILES = ["handover.md", "chat.json"] as const;
+
+const expired = (folder: string): boolean => Date.now() - lstatSync(folder).mtimeMs > KEEP_MS;
+
+/** Removes what is too old, file by file: a folder with anything else in it isn't, or no longer, only ours. */
+function sweep(base: string): void {
+  if (!lstatSync(base).isDirectory()) throw new Error(`${base} is a link; ctxfile keeps no chats there`);
+  for (const name of readdirSync(base)) {
+    const old = path.join(base, name);
     try {
-      if (Date.now() - statSync(old).mtimeMs > KEEP_MS) rmSync(old, { recursive: true, force: true });
+      if (!NAME.test(name) || !lstatSync(old).isDirectory() || !expired(old)) continue;
+      const inside = readdirSync(old);
+      if (inside.some((file) => !FILES.some((own) => own === file))) continue;
+      inside.forEach((file) => unlinkSync(path.join(old, file)));
+      rmdirSync(old);
     } catch {
       // gone, or not ours to remove
     }
@@ -38,9 +54,9 @@ export function keepHandover(homedir: string, handover: KeptHandover, text: stri
   mkdirSync(base, { recursive: true, mode: 0o700 });
   sweep(base);
   const folder = mkdtempSync(path.join(base, "chat-"));
-  const file = path.join(folder, "handover.md");
+  const file = path.join(folder, FILES[0]);
   writeFileSync(file, text, { mode: 0o600 });
-  writeFileSync(path.join(folder, "chat.json"), JSON.stringify(handover), { mode: 0o600 });
+  writeFileSync(path.join(folder, FILES[1]), JSON.stringify(handover), { mode: 0o600 });
   return { folder, prompt: `Read ${file} in full. It holds the chat you take over and what to do now.` };
 }
 
@@ -54,12 +70,10 @@ export function keptHandover(homedir: string, text: string): KeptHandover | null
   const name = PROMPT.exec(text)?.[1];
   if (!name) return null;
   try {
-    const kept = JSON.parse(readFileSync(path.join(folderOf(homedir), name, "chat.json"), "utf8")) as Partial<KeptHandover> | null;
-    const tool = SESSION_SOURCES.find((source) => source === kept?.tool);
-    const sessions = kept?.sessions;
-    if (!tool || !Array.isArray(sessions) || !sessions.every((id) => typeof id === "string")) return null;
-    if (typeof kept?.title !== "string" || typeof kept.request !== "string" || typeof kept.chat !== "string") return null;
-    return { tool, sessions, title: kept.title, request: kept.request, chat: kept.chat };
+    const folder = path.join(folderOf(homedir), name);
+    // Its time is over even when nothing has cleared it away yet.
+    if (expired(folder)) return null;
+    return kept.parse(JSON.parse(readFileSync(path.join(folder, FILES[1]), "utf8")));
   } catch {
     return null;
   }

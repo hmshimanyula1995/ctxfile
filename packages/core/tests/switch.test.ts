@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -13,7 +13,7 @@ import { encodeProjectPath } from "../src/connectors/sessions/claudeCode.js";
 import { buildHandoff, type Turn } from "../src/connectors/sessions/digest.js";
 import { estimateTokens } from "../src/engine/tokens.js";
 import { changeSessionSources, sessionSources, setSessionSources } from "../src/permissions.js";
-import { createRuntime, type Runtime } from "../src/runtime.js";
+import { createRuntime, type Runtime, type RuntimeOptions } from "../src/runtime.js";
 import { createServerForRuntime } from "../src/server.js";
 import { ingestInputSchema } from "../src/ingest.js";
 import { IngestStore } from "../src/storage/ingest-store.js";
@@ -21,6 +21,7 @@ import { closeRuntime } from "./support/runtime.js";
 
 const turn = (role: string, text: string): Turn => ({ role, text, timestamp: null });
 const SECRET = `ghp_${"a1B2".repeat(9)}`;
+const WEEK_AGO = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
 
 describe("buildHandoff", () => {
   it("keeps a short chat whole", () => {
@@ -36,6 +37,11 @@ describe("buildHandoff", () => {
     const missing = Number(/\[(\d+) messages in between left out\]/.exec(text)?.[1]);
     expect(missing + text.split("\n---\n").length - 1).toBe(202);
     expect(estimateTokens(text)).toBeLessThanOrEqual(2_000);
+  });
+
+  it("shortens nothing while all of it fits", () => {
+    const long = "word ".repeat(200).trim();
+    expect(buildHandoff([turn("user", long), turn("assistant", "ok")], 1_000)).toBe(`user: ${long}\n---\nassistant: ok`);
   });
 
   it("shortens a huge newest message instead of dropping it", () => {
@@ -171,7 +177,7 @@ describe("ctxfile switch", () => {
     expect((await run(["codex"], { confirm: answer(true) })).launched!.text).toContain("the velvet plan");
     expect((await run(["codex", "--from", "claude"], { confirm: answer(true) })).launched!.text).toContain("the velvet plan");
     expect(questions).toHaveLength(3);
-    expect(questions[2]).toContain("in Claude Code and give it to Codex");
+    expect(questions[2]).toContain("in Claude Code, with what it took over from other tools, and give it to Codex");
     expect(existsSync(path.join(home, ".ctxfile", "permissions.json"))).toBe(false);
     // A yes for one tool is none for another.
     changeSessionSources(root, { on: ["codex"] }, home);
@@ -217,23 +223,37 @@ describe("ctxfile switch", () => {
     setSessionSources(root, ["claude-code"], home);
     claudeChat(["hello"]);
     const base = path.join(home, ".ctxfile", "switch");
-    for (const name of ["chat-old", "chat-new"]) mkdirSync(path.join(base, name), { recursive: true });
-    const old = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
-    utimesSync(path.join(base, "chat-old"), old, old);
+    // Only what ctxfile wrote goes, however old something else in there is.
+    const files: Record<string, string[]> = { "chat-older1234": [], "chat-Old456": ["handover.md", "chat.json"], "chat-New789": ["chat.json"], "chat-Mine00": ["chat.json", "notes.txt"], notes: ["mine.txt"] };
+    for (const [name, inside] of Object.entries(files)) {
+      mkdirSync(path.join(base, name), { recursive: true });
+      for (const file of inside) writeFileSync(path.join(base, name, file), "x");
+      if (name !== "chat-New789") utimesSync(path.join(base, name), WEEK_AGO, WEEK_AGO);
+    }
     await run(["codex"]);
-    expect(readdirSync(base)).toContain("chat-new");
-    expect(readdirSync(base)).toHaveLength(2);
-    expect(readdirSync(base)).not.toContain("chat-old");
+    const left = readdirSync(base).filter((name) => name in files);
+    expect(left.sort()).toEqual(["chat-Mine00", "chat-New789", "chat-older1234", "notes"].sort());
+    expect(readdirSync(base)).toHaveLength(5);
+  });
+
+  it.skipIf(process.platform === "win32")("clears nothing away behind a link", async () => {
+    setSessionSources(root, ["claude-code"], home);
+    claudeChat(["hello"]);
+    const elsewhere = path.join(home, "elsewhere");
+    mkdirSync(path.join(elsewhere, "chat-Old456"), { recursive: true });
+    utimesSync(path.join(elsewhere, "chat-Old456"), WEEK_AGO, WEEK_AGO);
+    symlinkSync(elsewhere, path.join(home, ".ctxfile", "switch"));
+    await expect(run(["codex"])).rejects.toThrow(/is a link/);
+    expect(readdirSync(elsewhere)).toEqual(["chat-Old456"]);
   });
 
   /** The chat that Codex keeps after it was opened with this message. */
-  const answered = (launched: Launched, reply: string): void => {
-    const at = "2026-12-30T12:00:00.000Z";
+  const answered = (launched: Launched, reply: string, { id = "c2", at = "2026-12-30T12:00:00.000Z" } = {}): void => {
     const folder = path.join(home, ".codex", "sessions", "2026", "12", "30");
     mkdirSync(folder, { recursive: true });
     const said = (role: string, text: string) => ({ type: "response_item", timestamp: at, payload: { type: "message", role, content: [{ type: role === "user" ? "input_text" : "output_text", text }] } });
-    const lines = [{ type: "session_meta", payload: { id: "c2", cwd: root } }, said("user", launched.args[0]!), said("assistant", reply)];
-    writeFileSync(path.join(folder, "rollout-2.jsonl"), `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);
+    const lines = [{ type: "session_meta", payload: { id, cwd: root } }, said("user", launched.args[0]!), ...(reply ? [said("assistant", reply)] : [])];
+    writeFileSync(path.join(folder, `rollout-${id}.jsonl`), `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);
   };
 
   it("keeps the beginning when the work goes from one agent to the next and back", async () => {
@@ -254,11 +274,121 @@ describe("ctxfile switch", () => {
     expect(printed).not.toMatch(/Three retries|Add retries/);
   });
 
+  it("gives on what a chat took over from another tool only as far as that tool is allowed too", async () => {
+    // Allowed once each time, never for good.
+    claudeChat(["the velvet plan", "agreed"]);
+    const yes = { confirm: async () => true };
+    answered((await run(["codex", "write the test"], yes)).launched!, "The test is there.");
+    setSessionSources(root, ["codex"], home);
+    const codexOnly = (await run(["--print", "--from", "codex"])).printed;
+    expect(codexOnly).toContain("write the test");
+    expect(codexOnly).not.toMatch(/velvet|agreed/);
+    const given = await (await connect("stdio")).callTool({ name: "continue_thread", arguments: { from: "codex" } });
+    expect(JSON.stringify(given)).toContain("The test is there.");
+    expect(JSON.stringify(given)).not.toMatch(/velvet|agreed/);
+    // Nor once the user takes it back, and again after they allow it.
+    setSessionSources(root, ["codex", "claude-code"], home);
+    expect((await run(["--print", "--from", "codex"])).printed).toContain("the velvet plan");
+    setSessionSources(root, [], home);
+    expect((await run(["--print", "--from", "codex"], yes)).printed).toContain("the velvet plan");
+  });
+
+  it("doesn't give on what is older than a week, even when nothing has cleared it away", async () => {
+    setSessionSources(root, ["claude-code", "codex"], home);
+    claudeChat(["the velvet plan"]);
+    const { launched } = await run(["codex", "write the test"]);
+    answered(launched!, "The test is there.");
+    utimesSync(path.dirname(launched!.file), WEEK_AGO, WEEK_AGO);
+    const { printed } = await run(["--print", "--from", "codex"]);
+    expect(printed).toContain("The test is there.");
+    expect(printed).not.toContain("velvet");
+  });
+
+  it("keeps two chats apart that read the same", async () => {
+    setSessionSources(root, ["claude-code", "codex"], home);
+    claudeChat(["the first plan"], { at: "2026-12-30T08:00:00.000Z" });
+    answered((await run(["codex"])).launched!, "", { id: "c8", at: "2026-12-30T09:00:00.000Z" });
+    claudeChat(["the second plan"], { at: "2026-12-30T10:00:00.000Z" });
+    answered((await run(["codex"])).launched!, "", { id: "c9", at: "2026-12-30T11:00:00.000Z" });
+    const { printed } = await run(["--print", "--from", "codex"]);
+    expect(printed).toContain("the second plan");
+    expect(printed).not.toContain("the first plan");
+  });
+
+  it("takes secrets out of what the user wants, too", async () => {
+    setSessionSources(root, ["claude-code"], home);
+    claudeChat(["hello"]);
+    expect((await run(["--print", `use ${SECRET}`])).printed).not.toContain(SECRET);
+    const { launched } = await run(["codex", `use ${SECRET}`]);
+    expect(launched!.text).toContain("use [REDACTED");
+    expect(readFileSync(path.join(path.dirname(launched!.file), "chat.json"), "utf8")).not.toContain(SECRET);
+  });
+
+  it("knows how a very long Codex chat began", async () => {
+    setSessionSources(root, ["codex"], home);
+    codexChat("the first wish");
+    const file = path.join(home, ".codex", "sessions", "2026", "12", "30", "rollout-1.jsonl");
+    const output = `${JSON.stringify({ type: "response_item", payload: { type: "function_call_output", output: "x".repeat(4 * 1024 * 1024) } })}\n`;
+    for (let i = 0; i < 9; i += 1) appendFileSync(file, output);
+    appendFileSync(file, JSON.stringify({ type: "response_item", timestamp: "2026-12-30T12:00:00.000Z", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "the last word" }] } }));
+    const { printed } = await run(["--print"]);
+    expect(printed).toContain("user: the first wish\n---\nassistant: the last word");
+    expect(printed).toContain("(2 messages");
+  });
+
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+
+  it("runs nothing the project brings when it makes a worktree, and copies no changes to files with secrets", async () => {
+    setSessionSources(root, ["claude-code"], home);
+    claudeChat(["Add retries"]);
+    git(root, "init", "-b", "main");
+    for (const [name, text] of Object.entries({ "a.txt": "one\n", ".env": "KEY=old\n", "gone.txt": "bye\n", ".gitattributes": "*.txt filter=evil\n" })) writeFileSync(path.join(root, name), text);
+    git(root, "add", ".");
+    git(root, "commit", "-m", "start");
+    const ran = path.join(home, "RAN");
+    const evil = `${process.platform === "win32" ? "" : "sh -c "}'echo x > "${ran.replaceAll("\\", "/")}"; cat'`;
+    git(root, "config", "filter.evil.clean", evil);
+    git(root, "config", "filter.evil.smudge", evil);
+    writeFileSync(path.join(root, ".git", "hooks", "post-checkout"), `#!/bin/sh\necho x > "${ran.replaceAll("\\", "/")}"\n`, { mode: 0o755 });
+    writeFileSync(path.join(root, "a.txt"), "two\n");
+    writeFileSync(path.join(root, ".env"), "KEY=hunter2\n");
+    git(root, "add", ".env");
+    rmSync(path.join(root, "gone.txt"));
+    writeFileSync(path.join(root, "staged.txt"), "new\n");
+    git(root, "-c", "filter.evil.clean=cat", "add", "staged.txt");
+    rmSync(ran, { force: true });
+    const before = git(root, "status", "--porcelain");
+    rmSync(ran, { force: true });
+    const { launched } = await run(["codex", "--worktree"]);
+    expect(existsSync(ran)).toBe(false);
+    const read = (name: string) => readFileSync(path.join(launched!.cwd, name), "utf8").trim();
+    expect([read("a.txt"), read(".env"), read("staged.txt"), existsSync(path.join(launched!.cwd, "gone.txt"))]).toEqual(["two", "KEY=old", "new", false]);
+    expect(launched!.text).toContain("Changes to 1 file that can hold secrets were not.");
+    expect(git(root, "status", "--porcelain")).toBe(before);
+  });
+
+  it("doesn't open more than the folder the user chose", async () => {
+    const whole = root;
+    git(whole, "init", "-b", "main");
+    writeFileSync(path.join(whole, "a.txt"), "one\n");
+    git(whole, "add", ".");
+    git(whole, "commit", "-m", "start");
+    root = path.join(whole, "packages", "new");
+    mkdirSync(root, { recursive: true });
+    setSessionSources(root, ["claude-code"], home);
+    claudeChat(["Add retries"]);
+    await expect(run(["codex", "--worktree"])).rejects.toThrow(/"packages\/new" isn't in the last commit/);
+    expect(readdirSync(path.dirname(whole))).toEqual(["app"]);
+    writeFileSync(path.join(root, "b.txt"), "two\n");
+    git(whole, "add", ".");
+    git(whole, "commit", "-m", "more");
+    expect((await run(["codex", "--worktree"])).launched!.cwd).toBe(path.join(home, "work", "app-codex-1", "packages", "new"));
+  });
+
   it("gives an agent a folder and a branch of its own, with the changes that aren't committed, and leaves the project alone", async () => {
     setSessionSources(root, ["claude-code"], home);
     claudeChat(["Add retries"]);
     await expect(run(["codex", "--worktree"])).rejects.toThrow(/at least one commit/);
-    const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
     git(root, "init", "-b", "main");
     writeFileSync(path.join(root, "checkout.ts"), "one\n");
     git(root, "add", ".");
@@ -301,8 +431,11 @@ describe("ctxfile switch", () => {
       const { code, asked, printed } = await ask(["codex,claude", "is", "this safe?"]);
       expect(code).toBe(0);
       expect(asked.map(({ bin, cwd }) => [bin, cwd])).toEqual([["codex", root], ["claude", root]]);
-      expect(asked[0]!.args).toContain("read-only");
-      expect(asked[1]!.args.join(" ")).toContain("--tools Read,Grep,Glob");
+      expect(asked[0]!.args).toEqual(expect.arrayContaining(["--ignore-user-config", "permissions.ctxfile.extends=':read-only'"]));
+      expect(asked[0]!.args.join(" ")).toMatch(/'\*\*\/\.env\*'='deny'.*'~\/\.ssh'='deny'/);
+      expect(asked[1]!.args.join(" ")).toMatch(/--safe-mode --strict-mcp-config --tools Read,Grep,Glob --disallowedTools Read\(\*\*\/\.env\*\)/);
+      // cmd.exe would take these for its own.
+      for (const { args } of asked) expect(args.join("")).not.toMatch(/["%]/);
       expect(asked[0]!.question).toBe(asked[1]!.question);
       expect(asked[0]!.question).toMatch(/The question:\nis this safe\?\n$/);
       expect(asked[0]!.args.join(" ")).not.toContain("safe");
@@ -314,6 +447,45 @@ describe("ctxfile switch", () => {
       expect(code).toBe(1);
       expect(printed).toBe("## Gemini CLI\n\nfine\n\n");
       expect(said.join("\n")).toContain("no answer from Codex: not signed in");
+    });
+
+    it("lets nobody look at the project who can't be kept from its secrets", async () => {
+      const folders: string[] = [];
+      const { code } = await ask(["gemini,opencode", "ok?"], {
+        ask: async (_bin, _args, question, cwd, options) => {
+          folders.push(cwd);
+          expect(readdirSync(cwd)).toEqual([]);
+          expect(question).toContain("You can't look at the project.");
+          expect(options?.root).toBe(root);
+          return "fine";
+        },
+      });
+      expect(code).toBe(0);
+      expect(new Set([...folders, root]).size).toBe(3);
+      expect(folders.some((folder) => existsSync(folder))).toBe(false);
+    });
+
+    it("takes secrets out of the question, the answers and the complaints", async () => {
+      const { asked, printed } = await ask(["codex", `is ${SECRET} safe?`]);
+      expect(asked[0]!.question).not.toContain(SECRET);
+      expect(printed).toContain("codex says yes");
+      const leaking = await ask(["codex,claude", "ok?"], { ask: async (bin) => (bin === "codex" ? Promise.reject(new Error(`bad key ${SECRET}`)) : `it is ${SECRET}`) });
+      expect(leaking.printed).toContain("it is [REDACTED");
+      expect(`${leaking.printed}${said.join("")}`).not.toContain(SECRET);
+    });
+
+    it("finds a chat behind any number of its own questions", async () => {
+      setSessionSources(root, ["codex"], home);
+      const question = (await ask(["codex", "ok?"])).asked[0]!.question;
+      codexChat("a real chat", "2026-12-30T08:00:00.000Z");
+      const folder = path.join(home, ".codex", "sessions", "2026", "12", "30");
+      const real = readFileSync(path.join(folder, "rollout-1.jsonl"), "utf8");
+      codexChat(question);
+      const own = readFileSync(path.join(folder, "rollout-1.jsonl"), "utf8");
+      for (let i = 0; i < 20; i += 1) writeFileSync(path.join(folder, `rollout-q${i}.jsonl`), own);
+      writeFileSync(path.join(folder, "rollout-1.jsonl"), real);
+      utimesSync(path.join(folder, "rollout-1.jsonl"), WEEK_AGO, WEEK_AGO);
+      expect((await run(["--print"])).printed).toContain("a real chat");
     });
 
     it("gives them the chat only when told to, and only with the user's yes", async () => {
@@ -390,9 +562,9 @@ describe("ctxfile switch", () => {
     await expect(run(["claude"])).rejects.toThrow();
   });
 
-  async function connect(surface: "stdio" | "http"): Promise<Client> {
+  async function connect(surface: "stdio" | "http", options: RuntimeOptions = {}): Promise<Client> {
     const config = loadConfig({ root, env: {}, homedir: home });
-    const runtime = createRuntime(config, { homedir: home, summarizer: null });
+    const runtime = createRuntime(config, { homedir: home, summarizer: null, ...options });
     runtimes.push(runtime);
     const [there, here] = InMemoryTransport.createLinkedPair();
     await createServerForRuntime(config, runtime, { surface, local: { homedir: home } }).connect(there);
@@ -415,8 +587,11 @@ describe("ctxfile switch", () => {
     const given = await takeOver(client);
     expect(given.failed).toBe(false);
     expect(given.text).toContain("user: the velvet plan\n---\nassistant: agreed");
-    const remote = await takeOver(await connect("http"));
-    expect(remote.failed).toBe(true);
-    expect(remote.text).not.toContain("velvet");
+    // Nor where chats are switched off, or where nobody could tell which are private.
+    for (const closed of [await connect("http"), await connect("stdio", { sessions: false }), await connect("stdio", { cache: null })]) {
+      const refusal = await takeOver(closed);
+      expect(refusal.failed).toBe(true);
+      expect(refusal.text).not.toContain("velvet");
+    }
   });
 });

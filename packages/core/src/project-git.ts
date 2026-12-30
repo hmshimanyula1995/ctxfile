@@ -23,10 +23,22 @@ const CLOSED = ["core.fsmonitor=false", "core.hooksPath=/dev/null", "log.showSig
 /** Settings that name a program under a name of their own. */
 const NAMED = { filter: ["clean=", "smudge=", "process=", "required=false"], hook: ["enabled=false"] };
 
+interface ClosedGitOptions {
+  /** Filters set up for the whole computer stay on, for a checkout the user asked for: without Git LFS, files would be stand-ins. */
+  userFilters?: boolean;
+}
+
+/** The names of all settings, or only of those that the project itself brings. */
+async function settingNames(run: RunGit, ofProject: boolean): Promise<string[]> {
+  if (!ofProject) return (await run(["config", "-z", "--name-only", "--list"])).split("\0");
+  const rows = (await run(["config", "-z", "--show-scope", "--name-only", "--list"])).split("\0");
+  return rows.filter((_, index) => index % 2 === 1 && rows[index - 1] !== "system" && rows[index - 1] !== "global");
+}
+
 /** Runs git without the programs that the project's settings name. Filters and
     hooks have names of their own, so git is asked for its settings first. */
-export async function closedGit(run: RunGit): Promise<RunGit> {
-  const keys = (await run(["config", "-z", "--name-only", "--list"])).split("\0");
+export async function closedGit(run: RunGit, { userFilters = false }: ClosedGitOptions = {}): Promise<RunGit> {
+  const keys = await settingNames(run, userFilters);
   const switches = CLOSED.flatMap((setting) => ["-c", setting]);
   for (const [section, settings] of Object.entries(NAMED)) {
     const names = new Set(keys.flatMap((key) => new RegExp(`^${section}\\.(.*)\\.[^.]+$`, "s").exec(key)?.[1] ?? []));
@@ -41,10 +53,10 @@ export async function closedGit(run: RunGit): Promise<RunGit> {
 
 /** Git in this folder. It starts elsewhere, because Windows would also look
     for the program itself in the folder it starts in. */
-export function gitIn(root: string): RunGit {
+export function gitIn(root: string, extra: NodeJS.ProcessEnv = {}): RunGit {
   return (args) =>
     new Promise((resolve, reject) => {
-      const options = { cwd: path.dirname(process.execPath), env: { ...process.env, ...CLOSED_GIT_ENV }, maxBuffer: 64 * 1024 * 1024, windowsHide: true };
+      const options = { cwd: path.dirname(process.execPath), env: { ...process.env, ...CLOSED_GIT_ENV, ...extra }, maxBuffer: 64 * 1024 * 1024, windowsHide: true };
       execFile("git", ["-C", root, ...args], options, (error, stdout) => (error ? reject(error) : resolve(stdout)));
     });
 }

@@ -62,13 +62,16 @@ ctxfile switch --print "review this"    # to paste into any other tool`}</code><
         </li>
         <li>
           The agent gets the chat in a file under <code>~/.ctxfile/switch</code> that only you can read. It is kept
-          for a week, so that the next agent still learns how it all began when you switch again. The agent sends
-          what it reads to its model provider, as with any file.
+          for a week, so that the next agent still learns how it all began when you switch again. What a chat took
+          over from another tool is only given on if you allow that tool too. The agent sends what it reads to its
+          model provider, as with any file.
         </li>
         <li>
           <code>--worktree</code> gives the agent a folder and a branch of its own next to the project, with your
           uncommitted changes copied into it, so both agents can go on at once. Files git doesn&apos;t know or
-          ignores are not copied. Afterwards ctxfile shows how to merge the branch or remove the folder.
+          ignores are not copied, and neither are changes to files that can hold secrets, such as{" "}
+          <code>.env</code>. The project&apos;s git hooks don&apos;t run. Afterwards ctxfile shows how to merge the
+          branch or remove the folder.
         </li>
       </ul>
 
@@ -78,10 +81,18 @@ ctxfile ask codex,gemini,claude "what would you test first?"
 ctxfile ask gemini "do you agree with this plan?" --chat`}</code></pre>
       <p>
         Puts one question to Claude Code, Codex, Gemini CLI or OpenCode, or to several at the same time, and prints
-        each answer. They use your own logins and look at the project by themselves. ctxfile starts them in the
-        read-only mode each of them offers, so they answer without changing your files.
+        each answer. They use your own logins and can&apos;t change your files. They start without your hooks,
+        plugins and servers, and without the project&apos;s.
       </p>
       <ul>
+        <li>
+          Claude Code and Codex look at the project by themselves. Files that can hold secrets, such as{" "}
+          <code>.env</code>, are closed to them.
+        </li>
+        <li>
+          Gemini CLI and OpenCode can&apos;t be kept from such files, so they don&apos;t see the project. They answer
+          from your question, the project&apos;s git state and, with <code>--chat</code>, your chat.
+        </li>
         <li>
           <code>--chat</code> gives them your newest chat about the project too, and <code>--from</code> the one from
           a certain tool. The same consent applies as for <code>switch</code>.

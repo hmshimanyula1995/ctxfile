@@ -2,13 +2,14 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FetchLike } from "ctxfile";
-import { execute, locate, status, type Client, type ClientFailure } from "./clients.js";
+import { answerTo, execute, locate, status, type Client, type ClientFailure } from "./clients.js";
 import type { PlanLimits } from "./providers/contract.js";
 import { providers, type Agent } from "./providers/registry.js";
 
 /** Getting a provider's client ready from inside the app: installing it, signing in, and what the plan still allows. */
 
 const MAX_SCRIPT = 1_000_000;
+const MAX_REDIRECTS = 5;
 
 interface SetupOptions {
   agent: Agent;
@@ -18,10 +19,18 @@ interface SetupOptions {
 
 /** The whole script or nothing: a connection that breaks off must not leave half of one to run. */
 async function fetchInstaller(url: string, hosts: string[], request: FetchLike): Promise<{ shell: string; script: string } | undefined> {
-  const response = await request(url, { signal: AbortSignal.timeout(30_000) });
-  // A redirect may lead to the company's download server, and nowhere else.
-  const from = new URL(response.url || url);
-  if (!response.ok || from.protocol !== "https:" || !hosts.includes(from.hostname)) return;
+  const signal = AbortSignal.timeout(30_000);
+  let response: Response | undefined;
+  let next: string | null = url;
+  // A redirect may lead to the company's download server, and nobody else is even asked.
+  for (let hops = 0; next !== null && hops <= MAX_REDIRECTS; hops += 1) {
+    const from: URL = new URL(next);
+    if (from.protocol !== "https:" || !hosts.includes(from.hostname) || from.port !== "" || from.username !== "") return;
+    response = await request(from.href, { signal, redirect: "manual" });
+    const target = response.status >= 300 && response.status < 400 ? response.headers.get("location") : null;
+    next = target === null ? null : new URL(target, from).href;
+  }
+  if (next !== null || !response?.ok) return;
   const script = await response.text();
   // A sign-in page of a hotel's network, or a "not available here", comes without this line.
   const shell = /^#!(\/bin\/(?:ba)?sh)\s/.exec(script)?.[1];
@@ -77,15 +86,8 @@ export async function limits({ agent, home = homedir(), signal }: SetupOptions):
   const { limits: source } = providers[agent];
   if (!client || !source) return;
   const cwd = mkdtempSync(join(tmpdir(), "ctxfile-limits-"));
-  let found: PlanLimits | undefined;
   try {
-    const answered = (line: string) => {
-      const answer = source.read(line);
-      if (answer !== undefined && answer !== "none") found = answer;
-      return answer !== undefined;
-    };
-    await execute({ client, cwd, args: source.args, input: source.input, answered, timeout: 15_000, signal });
-    return found;
+    return await answerTo(client, cwd, source, signal);
   } catch {
     return;
   } finally {

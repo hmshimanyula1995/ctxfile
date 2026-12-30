@@ -8,6 +8,7 @@ private actor Engine {
     private let failure: (action: String, error: WorkspaceFailure)?
     private let later: AccountStatus
     private(set) var calls: [String] = []
+    private(set) var about: Agent?
     let plan: PlanLimits?
 
     init(_ status: AccountStatus = .missing, installed: AccountStatus = .signIn, failing: (action: String, error: WorkspaceFailure)? = nil, plan: PlanLimits? = nil) {
@@ -19,6 +20,7 @@ private actor Engine {
 
     func run(_ request: Request) throws -> Reply {
         calls.append(request.action)
+        if request.action == "limits" { about = request.agent }
         if let failure, failure.action == request.action { throw failure.error }
         switch request.action {
         case "install": status = later
@@ -76,6 +78,8 @@ private func window(_ used: Int, minutes: Int? = 300, in hours: Double? = nil, f
     #expect(model.setUp(.chatgpt, using: { try await engine.run($0) }) == nil)
     await task.value
     #expect(await engine.calls == ["install", "accounts", "signIn", "accounts", "limits"])
+    // Setting up one agent asks nothing of the others.
+    #expect(await engine.about == .chatgpt)
     #expect(model.accounts[.chatgpt] == .ready && model.limits[.chatgpt] == plan)
     #expect(model.setup.isEmpty && model.setupProblems.isEmpty && !model.locked)
 }

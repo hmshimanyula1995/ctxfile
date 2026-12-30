@@ -35,7 +35,7 @@ export interface SwitchDeps {
   homedir?: string;
   confirm?: (question: string) => Promise<boolean>;
   /** Runs the agent in this terminal until the user leaves it; gives its exit code. */
-  launch?: (bin: string, args: string[], cwd: string) => Promise<number>;
+  launch?: typeof openAgent;
   interactive?: boolean;
   out?: (text: string) => void;
   /** What --print writes. */
@@ -83,10 +83,11 @@ export function parseSwitchArgs(argv: string[]): SwitchArgs {
 }
 
 /** What didn't come along into the agent's own folder, for the agent and for the user. */
-function leftBehind({ changes, untracked }: Worktree): string[] {
+function leftBehind({ changes, untracked, withheld }: Worktree): string[] {
   return [
     ...(changes === "copied" ? ["Uncommitted changes were copied into it."] : []),
     ...(changes === "failed" ? ["Uncommitted changes could not be copied into it."] : []),
+    ...(withheld > 0 ? [`Changes to ${withheld} ${withheld === 1 ? "file that can hold secrets" : "files that can hold secrets"} were not.`] : []),
     ...(untracked > 0 ? [`${untracked} new ${untracked === 1 ? "file" : "files"} that git doesn't know ${untracked === 1 ? "is" : "are"} missing there.`] : []),
     "Files git ignores, such as installed packages or .env, are not in it.",
   ];
@@ -117,8 +118,8 @@ export async function runSwitch(argv: string[], deps: SwitchDeps = {}): Promise<
     return 0;
   }
 
-  const worktree = args.worktree && args.to ? createWorktree(config.root, args.to) : null;
-  const request = args.request || DEFAULT_REQUEST;
+  const worktree = args.worktree && args.to ? await createWorktree(config.root, args.to) : null;
+  const request = redactContent(args.request).text || DEFAULT_REQUEST;
   const text = [
     await renderHandover(worktree ? { ...config, root: worktree.cwd } : config, handoff),
     ...(worktree ? ["", `You work in a folder of your own, a git worktree on branch ${worktree.branch}, so that you don't get in the way of whoever works in ${config.root}. ${leftBehind(worktree).join(" ")} Stay in this folder, and commit your work on this branch when it is done.`] : []),
@@ -133,19 +134,17 @@ export async function runSwitch(argv: string[], deps: SwitchDeps = {}): Promise<
 
   out(`ctxfile: going on in ${TOOL_NAMES[args.to]} with "${chatTitle(handoff)}" from ${TOOL_NAMES[handoff.tool]} (${messages(handoff)}).`);
   if (worktree) out(`ctxfile: it works in ${worktree.folder}, on branch ${worktree.branch}. ${leftBehind(worktree).join(" ")}`);
-  const { before } = handoff;
   const { folder, prompt } = keepHandover(
     homedir,
     {
-      tool: handoff.tool,
-      sessions: [handoff.sessionId, ...(before?.sessions ?? [])],
+      roots: [config.root, ...(worktree ? [worktree.cwd] : [])],
       title: chatTitle(handoff),
-      request: redactContent(request).text,
-      chat: before ? `${before.chat}\n---\n[then in ${TOOL_NAMES[handoff.tool]}]\n---\n${handoff.digest}` : handoff.digest,
+      request,
+      parts: [...handoff.before, { tool: handoff.tool, session: handoff.sessionId, chat: handoff.digest }],
     },
     text
   );
-  const code = await launch(program.bin, program.open(prompt, folder), worktree?.cwd ?? config.root);
+  const code = await launch(program.bin, program.open(prompt, folder), worktree?.cwd ?? config.root, { root: config.root });
   if (worktree) {
     out(
       `ctxfile: ${TOOL_NAMES[args.to]}'s work is on branch ${worktree.branch}. In ${config.root}:\n` +

@@ -11,16 +11,19 @@ private actor Engine {
     var calls: [String] { asked.map(\.action) }
     private let checkpoint: UUID?
     private let kept: [String]
+    private let broken: String?
     private let answer: @Sendable (Request) async throws -> Reply
 
-    init(checkpoint: UUID? = id, kept: [String] = [], answer: @escaping @Sendable (Request) async throws -> Reply = { _ in Reply(text: "Done") }) {
+    init(checkpoint: UUID? = id, kept: [String] = [], broken: String? = nil, answer: @escaping @Sendable (Request) async throws -> Reply = { _ in Reply(text: "Done") }) {
         self.checkpoint = checkpoint
         self.kept = kept
+        self.broken = broken
         self.answer = answer
     }
 
     func run(_ request: Request) async throws -> Reply {
         asked.append(request)
+        if request.action == broken { throw WorkspaceFailure.undo }
         switch request.action {
         case "checkpoint": return Reply(checkpoint: checkpoint)
         case "changes": return Reply(changes: [FileChange(path: "cart.ts", kind: .changed)])
@@ -126,6 +129,35 @@ private actor Engine {
     await model.beginTurn(question: "Fix the cart") { try await engine.run($0) }?.value
     #expect(await Array(engine.calls.prefix(3)) == ["checkpoint", "checkpoint", "subscription"])
     #expect(model.active.messages.last?.text == "Done" && model.active.messages.last?.changes == nil)
+}
+
+@Test @MainActor func withoutACopyNothingIsChanged() async throws {
+    let model = try workspace(.edit)
+    let engine = Engine(broken: "checkpoint")
+    // However often it is sent: only a project that is too large goes on without undo.
+    for _ in 0..<2 { await model.beginTurn(question: "Fix the cart") { try await engine.run($0) }?.value }
+    #expect(await engine.calls == ["checkpoint", "checkpoint"])
+    #expect(model.failures[.claude] == WorkspaceFailure.noCheckpoint.message && model.draft == "Fix the cart")
+}
+
+@Test @MainActor func changesThatCantBeListedAreSaid() async throws {
+    let model = try workspace(.edit)
+    let engine = Engine(broken: "changes")
+    await model.beginTurn(question: "Fix the cart") { try await engine.run($0) }?.value
+    #expect(model.active.messages.last?.text == "Done" && model.active.messages.last?.changes == nil)
+    #expect(model.notice == WorkspaceFailure.changesUnknown.message)
+}
+
+@Test @MainActor func theReviewNamesEveryoneWhoCanReadTheProject() async throws {
+    let model = try workspace(.edit)
+    #expect(model.accessReview == [ProjectAccess.edit.explanation(for: "Claude", in: "shop")!])
+    model.draft = "Fix the cart @Gemini"
+    #expect(model.accessReview.count == 2 && model.accessReview[1] == "Gemini can read files in shop.")
+    // The lead only gets the text, and its assistant still reads files.
+    model.useAPI = [.claude]
+    #expect(model.accessReview == ["Gemini can read files in shop."])
+    model.access = .talk
+    #expect(model.accessReview.isEmpty)
 }
 
 @Test @MainActor func lookingNeedsNoWayBackAndTalkingGetsNoProject() async throws {

@@ -19,6 +19,10 @@ export type Models = { usual?: AgentModel; all: AgentModel[] };
 export type PlanWindow = { minutes?: number; /** In percent. */ used: number; /** In seconds since 1970. */ resets?: number };
 /** How much of the plan is used, as the client itself tells it. */
 export type PlanLimits = { windows: PlanWindow[]; reached: boolean };
+/** Something a client can be asked without a turn. `read` gives the answer from one line of output, or "none". */
+export type Question<T> = { args: string[]; input: string; read: (line: string) => T | "none" | undefined };
+/** What the user set in a client for themselves: the permissions to build on, and whether it asks before nearly every command. */
+export type OwnRules = { profile: string; asksFirst: boolean };
 /** The company's own installer for its client. */
 export type Installer = {
   url: string;
@@ -39,7 +43,7 @@ export interface ProviderAdapter {
   /** Signing in opens the browser by itself and ends when that is done, so it needs no terminal. */
   signsInByBrowser?: boolean;
   /** Asks the client for the limits of the plan, without using any of it. */
-  limits?: { args: string[]; input: string; read: (line: string) => PlanLimits | "none" | undefined };
+  limits?: Question<PlanLimits>;
   /** The limits in one line of live output, for clients that tell them along with an answer. */
   limitsIn?: (line: string) => PlanLimits | undefined;
   coding?: (server: { command: string; args: string[] }, prompt: string) => string[];
@@ -72,7 +76,9 @@ export interface ProviderAdapter {
    * Work with what the user set up in the client: tools, skills, servers and rules. Only for clients that
    * can leave out what the project itself brings along, since a downloaded one could bring anything.
    */
-  full?: (turn: WorkTurn) => Invocation;
+  full?: (turn: WorkTurn & { base?: OwnRules }) => Invocation;
+  /** What a full turn has to build on so that it allows nothing the user forbade. Without an answer it doesn't start. */
+  base?: Question<OwnRules>;
   /** Only for clients that can be given ctxfile's own tools without bringing others. */
   control?: (turn: ControlTurn) => Invocation;
   /** macOS puts limits around the client in a project. Not for clients that already limit themselves, since only one can. */

@@ -86,6 +86,42 @@ export function readBytes(filePath: string, start: number, length: number): stri
   }
 }
 
+const LINES_CHUNK_BYTES = 1024 * 1024;
+/** Longer than any message. A tool can print more than fits into a string. */
+const MAX_LINE_BYTES = 64 * 1024 * 1024;
+
+/** A file's lines, one after the other, without holding all of it. Lines beyond any use are skipped. */
+export function* eachLine(filePath: string): Generator<string> {
+  const fd = openSync(filePath, "r");
+  try {
+    const chunk = Buffer.alloc(LINES_CHUNK_BYTES);
+    let parts: Buffer[] = [];
+    let size = 0;
+    const add = (part: Buffer): void => {
+      size += part.length;
+      if (size <= MAX_LINE_BYTES) parts.push(Buffer.from(part));
+      else parts = [];
+    };
+    const line = (): string => {
+      const text = Buffer.concat(parts).toString("utf8");
+      [parts, size] = [[], 0];
+      return text;
+    };
+    for (let read = readSync(fd, chunk); read > 0; read = readSync(fd, chunk)) {
+      let from = 0;
+      for (let end = chunk.indexOf(NEWLINE); end !== -1 && end < read; end = chunk.indexOf(NEWLINE, from)) {
+        add(chunk.subarray(from, end));
+        yield line();
+        from = end + 1;
+      }
+      add(chunk.subarray(from, read));
+    }
+    if (size > 0) yield line();
+  } finally {
+    closeSync(fd);
+  }
+}
+
 const CHUNK_BYTES = 4 * 1024;
 const NEWLINE = 0x0a;
 

@@ -87,19 +87,21 @@ export default function MacGuide() {
         </li>
       </ul>
       <p>
-        In a team, only the lead can change files. Assistants can read them. Files that hold secrets, such as{" "}
-        <code>.env</code>, are closed to the agents’ file tools in every mode. In Full agent, commands follow
-        the rules you set in the client.
+        In a team, only the lead can change files. Assistants can read them. Files in the project that hold
+        secrets, such as <code>.env</code>, are closed to agents and the commands they run in every mode. In
+        Full agent, servers you set up in Codex work outside these limits, as they do when you use Codex by
+        itself. If you gave Codex stricter permissions, they stay.
       </p>
       <h3>Undo what an agent changed</h3>
       <p>
-        Each answer lists the files that the agent changed. <strong>Undo</strong> puts them back exactly as
-        they were, and <strong>Redo</strong> brings the changes back. It also works when you stopped the agent,
-        and in folders without Git. A file that was changed again since stays as it is, and ctxfile names it.
+        Each answer lists the files that changed while the agent worked. <strong>Undo</strong> puts them back
+        exactly as they were, and <strong>Redo</strong> brings the changes back. It also works when you stopped
+        the agent, and in folders without Git. A file that was changed again since stays as it is, and ctxfile
+        names it. If you edited a file yourself in that time, it is in the list too, so look through it first.
       </p>
       <p>
-        Undo works for a week. It covers files in the project that Git doesn’t ignore, up to 30,000 files or
-        500 MB. It can’t take back what a command did elsewhere.
+        Undo works for a week. It covers files in the project that Git doesn’t ignore and that don’t hold
+        secrets, up to 30,000 files or 500 MB. It can’t take back what a command did elsewhere.
       </p>
       <h2 id="desktop">Continue in ChatGPT or Claude on your Mac</h2>
       <ol>

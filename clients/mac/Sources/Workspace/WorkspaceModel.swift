@@ -110,6 +110,8 @@ struct Connection: Codable {
     var accounts: [Agent: AccountStatus] = [:]
     var checking = false
     var limits: [Agent: PlanLimits] = [:]
+    /// Whether opening Connections asks how much of the plans is used. That contacts the providers, so it is off at first.
+    var checksLimits = false { didSet { if checksLimits != oldValue { preferences.set(checksLimits, forKey: "checksLimits") } } }
     var projectAccess: [String: ProjectAccess] = [:]
     /// Projects whose changes can't be undone, once the person knows.
     @ObservationIgnored var unprotected: Set<String> = []
@@ -199,6 +201,7 @@ struct Connection: Codable {
             modelIDs[agent] = preferences.string(forKey: "model." + agent.rawValue)
         }
         loadAccess()
+        checksLimits = preferences.bool(forKey: "checksLimits")
         do {
             recent = try history.load()
             saving = history.exists
@@ -599,7 +602,7 @@ struct Connection: Codable {
                 if limited == agent, agent == .chatgpt {
                     // Codex doesn't say with its error when the plan starts over, only when asked.
                     Task {
-                        await refreshLimits(using: client)
+                        await refreshLimits(of: agent, using: client)
                         if limited == agent, failures[agent] != nil { failures[agent] = explain(.limit, for: agent) }
                     }
                 }

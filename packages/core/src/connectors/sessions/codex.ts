@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import type { Connector } from "../types.js";
 import { buildDigest, type Digest, type Turn } from "./digest.js";
-import { newestSessions, readBytes, readFirstLine, sessionIdOr } from "./transcript.js";
+import { eachLine, newestSessions, readBytes, readFirstLine, sessionIdOr } from "./transcript.js";
 
 /**
  * Codex CLI (OpenAI) writes date-partitioned rollout transcripts to
@@ -24,7 +24,7 @@ export interface CodexConnectorOptions {
   maxTokensPerSession?: number;
   /** How a chat becomes text; defaults to its newest turns, briefly. */
   digest?: Digest;
-  /** How much of a rollout's tail to parse (default 512 KiB). */
+  /** How much of a rollout's tail to parse (default 512 KiB). Infinity reads all of it, a line at a time. */
   maxTailBytes?: number;
 }
 
@@ -111,11 +111,14 @@ function rollBack(messages: Message[], turns: unknown): void {
   messages.splice(cut);
 }
 
-export function parseCodexTurns(raw: string): Turn[] {
+/** What can be a message or take one back. Nearly all of a long file is the output of tools, which needn't be parsed. */
+const RELEVANT = /"(?:message|user_message|agent_message|thread_rolled_back)"/;
+
+export function parseCodexTurns(raw: string | Iterable<string>): Turn[] {
   const messages: Message[] = [];
 
-  for (const line of raw.split("\n")) {
-    if (!line.trim()) continue;
+  for (const line of typeof raw === "string" ? raw.split("\n") : raw) {
+    if (!RELEVANT.test(line)) continue;
     let record: Record<string, unknown>;
     try {
       record = JSON.parse(line) as Record<string, unknown>;
@@ -200,7 +203,7 @@ export function createCodexConnector(options: CodexConnectorOptions = {}): Conne
       const sessions = newestSessions(walkRollouts(sessionsDir), maxSessions, (file) => {
         const meta = sessionMeta(readFirstLine(file.filePath));
         if (!meta || (meta.cwd !== root && !meta.cwd.startsWith(`${root}${path.sep}`))) return null;
-        const turns = parseCodexTurns(readTailLines(file.filePath, maxTailBytes));
+        const turns = parseCodexTurns(maxTailBytes === Infinity ? eachLine(file.filePath) : readTailLines(file.filePath, maxTailBytes));
         if (turns.length === 0) return null;
         return {
           source: "codex",

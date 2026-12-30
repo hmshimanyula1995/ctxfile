@@ -79,7 +79,8 @@ export default function Changelog() {
                 </li>
                 <li>
                   <code>ctxfile ask codex,gemini &quot;is this safe?&quot;</code> puts one question to several
-                  agents at once and prints their answers. They run in their read-only modes.
+                  agents at once and prints their answers. They can&apos;t change your files, and files like{" "}
+                  <code>.env</code> are closed to them.
                 </li>
                 <li>
                   <code>ctxfile connect</code> asks once whether the agents you connect may see the chats you

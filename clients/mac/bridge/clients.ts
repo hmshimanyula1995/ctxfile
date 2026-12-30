@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import type { AgentModel } from "../shared/voice.js";
 import { Family } from "./family.js";
 import { boundary } from "./protection.js";
-import { CONTROL_WAIT, modelID, type Models, type Output, type PlanLimits } from "./providers/contract.js";
+import { CONTROL_WAIT, modelID, type Models, type Output, type PlanLimits, type Question } from "./providers/contract.js";
 import { clientAgent, providers, type Agent } from "./providers/registry.js";
 
 type Account = "missing" | "installed" | "signIn" | "ready";
@@ -342,6 +342,18 @@ function cause(agent: Agent, { stdout, stderr }: Output): ClientFailure {
   return causes.find(([pattern]) => pattern.test(said))?.[1] ?? "client";
 }
 
+/** Asks a client something that isn't a turn, and gives the answer if there is one. */
+export async function answerTo<T>(client: Client, cwd: string, question: Question<T>, signal?: AbortSignal): Promise<T | undefined> {
+  let found: T | undefined;
+  const answered = (line: string) => {
+    const answer = question.read(line);
+    if (answer !== undefined && answer !== "none") found = answer as T;
+    return answer !== undefined;
+  };
+  await execute({ client, cwd, args: question.args, input: question.input, answered, timeout: 15_000, signal });
+  return found;
+}
+
 interface TurnOptions {
   agent: Agent;
   prompt: string;
@@ -384,10 +396,13 @@ export async function subscription({
       return file;
     };
     const full = project?.full ? adapter.full : undefined;
+    const base = full && adapter.base ? await answerTo(client, project?.root ?? cwd, adapter.base, signal) : undefined;
+    // What the user forbade can't be kept when nobody knows it.
+    if (full && adapter.base && base === undefined) return { error: "client" };
     const invocation = control
       ? adapter.control?.({ prompt, model, url: control.url, tokenName: TOKEN })
       : project
-        ? (full ?? adapter.work)({ prompt, model, promptFile, root: project.root, edit: project.edit })
+        ? (full ?? adapter.work)({ ...(base === undefined ? {} : { base }), prompt, model, promptFile, root: project.root, edit: project.edit })
         : adapter.invoke({ prompt, model, promptFile });
     if (!invocation) return { error: "client" };
     const result = await execute({
@@ -395,8 +410,7 @@ export async function subscription({
       cwd: project?.root ?? cwd,
       ...invocation,
       signal,
-      // The user's own tools keep files in places that these limits would close.
-      limits: project && adapter.bounded && !full ? boundary(project.root, home, adapter.executable) : undefined,
+      limits: project && adapter.bounded ? boundary(project.root, home, adapter.executable, !!full) : undefined,
       extra: control ? { [TOKEN]: control.token, MCP_TOOL_TIMEOUT: String(CONTROL_WAIT) } : full ? { PATH: ownPath(client) } : undefined,
       timeout: project || control ? 900_000 : 180_000,
       // The user's own servers start first, and some take their time.

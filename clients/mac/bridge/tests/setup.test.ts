@@ -18,14 +18,15 @@ function program(name: string, script: string) {
   writeFileSync(join(home, ".local/bin", name), "#!" + process.execPath + "\n" + script, { mode: 0o700 });
 }
 
-/** A download server that answers with this script. */
-function serving(script: string, { url = "https://releases.openai.com/codex/install.sh", status = 200 } = {}): { services: DesktopServices; asked: string[] } {
+/** Download servers that lead through these addresses and then answer with this script. */
+function serving(script: string, { way = ["https://releases.openai.com/codex/install.sh"], status = 200 }: { way?: string[]; status?: number } = {}): { services: DesktopServices; asked: string[] } {
   const asked: string[] = [];
-  const request: DesktopServices["request"] = async (from) => {
+  const request: DesktopServices["request"] = async (from, init) => {
+    // Followed by itself, a redirect would reach whoever it names before anyone could look.
+    expect(init?.redirect).toBe("manual");
     asked.push(String(from));
-    const response = new Response(script, { status });
-    Object.defineProperty(response, "url", { value: url });
-    return response;
+    const next = way[asked.length - 1];
+    return next === undefined ? new Response(script, { status }) : new Response(null, { status: 302, headers: { location: next } });
   };
   return { services: { clientHome: home, request }, asked };
 }
@@ -57,7 +58,7 @@ describe("installing a client", () => {
     } finally {
       delete process.env.OPENAI_API_KEY;
     }
-    expect(asked).toEqual(["https://chatgpt.com/codex/install.sh"]);
+    expect(asked).toEqual(["https://chatgpt.com/codex/install.sh", "https://releases.openai.com/codex/install.sh"]);
     const seen = readFileSync(join(home, "seen"), "utf8");
     expect(seen).toContain("CODEX_NON_INTERACTIVE=1");
     // The installer leaves the user's shell settings alone when its folder is already known.
@@ -73,19 +74,31 @@ describe("installing a client", () => {
     expect(asked).toEqual([]);
   });
 
+  const own = "https://releases.openai.com/install.sh";
   it.each([
-    ["comes from somewhere else", serving, { url: "https://releases.openai.com.example.org/install.sh" }],
-    ["comes without encryption", serving, { url: "http://releases.openai.com/install.sh" }],
-    ["is an error page", serving, { status: 503 }],
-  ])("runs nothing that %s", async (_, serve, options) => {
-    const { services } = serve(installs, options);
+    ["comes from somewhere else", { way: ["https://releases.openai.com.example.org/install.sh"] }, 1],
+    ["comes without encryption", { way: ["http://releases.openai.com/install.sh"] }, 1],
+    ["comes from another port or with a name in it", { way: ["https://someone@releases.openai.com:8443/install.sh"] }, 1],
+    ["went through somebody else on its way back", { way: [own, "https://example.org/", own] }, 2],
+    ["never arrives", { way: Array<string>(20).fill(own) }, 6],
+    ["is an error page", { way: [], status: 503 }, 1],
+  ])("runs nothing that %s, and asks nobody else", async (_, options, times) => {
+    const { services, asked } = serving(installs, options);
     expect(await perform({ action: "install", agent: "chatgpt" }, services)).toEqual({ error: "install" });
     expect(readdirSync(join(home, ".local/bin"))).toEqual([]);
+    expect(asked).toHaveLength(times);
+    expect(asked.every((url) => ["chatgpt.com", "releases.openai.com"].includes(new URL(url).host))).toBe(true);
+  });
+
+  it("follows a redirect within the same server", async () => {
+    const { services, asked } = serving(installs, { way: ["/codex/v2/install.sh"] });
+    expect(await perform({ action: "install", agent: "chatgpt" }, services)).toEqual({});
+    expect(asked[1]).toBe("https://chatgpt.com/codex/v2/install.sh");
   });
 
   it("takes a web page for no installer, and says so when one fails or installs nothing", async () => {
     for (const script of ["<!doctype html><p>Sign in to this network", "#!/bin/sh\nexit 3\n", "#!/bin/sh\nexit 0\n"]) {
-      expect(await perform({ action: "install", agent: "claude" }, serving(script, { url: "https://claude.ai/install.sh" }).services)).toEqual({ error: "install" });
+      expect(await perform({ action: "install", agent: "claude" }, serving(script, { way: [] }).services)).toEqual({ error: "install" });
     }
     expect(await perform({ action: "install", agent: "chatgpt" }, { clientHome: home, request: offline })).toEqual({ error: "install" });
   });
@@ -163,6 +176,13 @@ describe("limits of the plan", () => {
   it("knows a plan that is used up", async () => {
     codex({ id: 2, result: { ordinaryUsageAllowed: false, rateLimits: { primary: { usedPercent: 100 }, rateLimitReachedType: "rate_limit_reached" } } });
     expect(await ask()).toMatchObject({ limits: { chatgpt: { reached: true } } });
+  });
+
+  it("asks only the one that was meant", async () => {
+    codex({ id: 2, result: { rateLimits: { primary: { usedPercent: 5 } } } });
+    const services = { clientHome: home, request: offline };
+    expect(await perform({ action: "limits", agent: "claude" }, services)).toEqual({ limits: {} });
+    expect(await perform({ action: "limits", agent: "chatgpt" }, services)).toMatchObject({ limits: { chatgpt: { reached: false } } });
   });
 
   it("says nothing when Codex is signed out, answers something else or isn't there", async () => {
