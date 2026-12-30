@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -51,6 +52,37 @@ describe("fileConnector", () => {
     expect(paths).toContain("src/index.ts");
     expect(paths).not.toContain("ignored.log");
     expect(paths).not.toContain("build/artifact.js");
+  });
+
+  it("respects every ignore file that git does, and the closest one first", async () => {
+    execFileSync("git", ["init", "-q"], { cwd: dir });
+    const put = (file: string, text = "only here") => {
+      mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+      writeFileSync(path.join(dir, file), text);
+    };
+    put(".gitignore", "*.local\n");
+    put("shop/.gitignore", "keys.txt\n!shared.local\n/top.txt\n");
+    put(".git/info/exclude", "mine.txt\n");
+    const home = mkdtempSync(path.join(os.tmpdir(), "cb-files-home-"));
+    try {
+      vi.stubEnv("HOME", home);
+      vi.stubEnv("USERPROFILE", home);
+      mkdirSync(path.join(home, ".config", "git"), { recursive: true });
+      writeFileSync(path.join(home, ".config", "git", "ignore"), "*.swp\n");
+      for (const file of ["shop/keys.txt", "shop/deep/keys.txt", "shop/top.txt", "a.local", "shop/a.local", "mine.txt", "x.swp"]) put(file);
+      const kept = ["keys.txt", "shop/shared.local", "shop/deep/top.txt"];
+      for (const file of kept) put(file);
+      const read = async () => (await snapshot()).keyFiles!.filter(({ content }) => content === "only here").map((file) => file.path).sort();
+      expect(await read()).toEqual([...kept].sort());
+      // The user can name another list, and the project can't name one instead.
+      writeFileSync(path.join(home, ".gitconfig"), "[core]\n\texcludesFile = ~/my-list\n");
+      writeFileSync(path.join(home, "my-list"), "deep/\n");
+      execFileSync("git", ["config", "core.excludesFile", "/dev/null"], { cwd: dir });
+      expect(await read()).toEqual(["keys.txt", "shop/shared.local", "x.swp"]);
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   it("never reads denied paths like .env", async () => {
