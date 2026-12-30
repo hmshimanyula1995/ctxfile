@@ -139,7 +139,11 @@ func firstEvent(_ events: AsyncStream<NameEvent>, within limit: Duration) async 
             },
             allowed: allowed ?? { microphone },
             keys: VoiceKeys(read: read ?? { name in saved.withLock { $0[name] } }, write: { value, name in saved.withLock { $0[name] = value } }),
-            store: store, clock: { [clock] in clock.now })
+            store: store, clock: { [clock] in clock.now },
+            pause: { [clock] time in
+                let end = clock.now.addingTimeInterval(Double(time.components.seconds))
+                while clock.now < end { try? await Task.sleep(for: .milliseconds(50)) }
+            })
     }
 
     /// Opens the model and gives it the providers and an idle state, the way a real station does.

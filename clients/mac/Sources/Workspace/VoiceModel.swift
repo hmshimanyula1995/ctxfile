@@ -119,6 +119,7 @@ struct VoiceKeys: Sendable {
     private var connection: (any VoiceConnection)?
     @ObservationIgnored private var started = Date.distantPast
     @ObservationIgnored private let clock: () -> Date
+    @ObservationIgnored private let pause: @MainActor (Duration) async -> Void
     @ObservationIgnored private var sent: VoiceConfiguration?
     /// The provider whose key macOS wouldn't hand over. Not asked for again until the user starts.
     @ObservationIgnored private var refused: String?
@@ -129,7 +130,8 @@ struct VoiceKeys: Sendable {
     @ObservationIgnored private var awake: (options: ProcessInfo.ActivityOptions, token: any NSObjectProtocol)?
 
     init(sound: any VoiceSound = VoiceAudio(), names: (any NameListening)? = VoiceModel.listener, launch: @escaping () throws -> any VoiceConnection = VoiceStation.bundled,
-         allowed: @escaping () async -> Bool = VoiceAudio.allowed, keys: VoiceKeys = .keychain, store: UserDefaults = .standard, clock: @escaping () -> Date = { .now }) {
+         allowed: @escaping () async -> Bool = VoiceAudio.allowed, keys: VoiceKeys = .keychain, store: UserDefaults = .standard, clock: @escaping () -> Date = { .now },
+         pause: @escaping @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }) {
         self.sound = sound
         self.names = names
         self.launch = launch
@@ -137,6 +139,7 @@ struct VoiceKeys: Sendable {
         self.keys = keys
         self.store = store
         self.clock = clock
+        self.pause = pause
         settings = VoiceSettings.load(store)
     }
 
@@ -396,7 +399,7 @@ struct VoiceKeys: Sendable {
         }
         // Should the station not start, what the microphone hears goes nowhere again.
         Task {
-            try? await Task.sleep(for: .seconds(4))
+            await pause(.seconds(4))
             guard answering == now else { return }
             answering = nil
             tune()
