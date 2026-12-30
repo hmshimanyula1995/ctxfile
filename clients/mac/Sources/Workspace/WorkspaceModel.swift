@@ -109,6 +109,12 @@ struct Connection: Codable {
     var checkedGitHub = false
     var accounts: [Agent: AccountStatus] = [:]
     var checking = false
+    var limits: [Agent: PlanLimits] = [:]
+    /// Who couldn't answer because nothing of the plan was left.
+    var limited: Agent?
+    var setup: [Agent: SetupStep] = [:]
+    var setupProblems: [Agent: WorkspaceFailure] = [:]
+    @ObservationIgnored var setupTasks: [Agent: Task<Void, Never>] = [:]
     var phase: TurnPhase?
     var pendingHandoff: Agent?
     var modelIDs: [Agent: String] = [:]
@@ -543,8 +549,15 @@ struct Connection: Codable {
             tagged: tagged, api: api, coordinating: mode == .lead, preferences: WorkKind.preferences())
         panel = nil
         failures = [:]
+        limited = nil
         running = [agent]
         phase = .asking
+        let watched: ClientRun = { [weak self] request in
+            let reply = try await client(request)
+            await self?.learn(reply.limits)
+            if let failure = reply.failure { throw failure }
+            return reply
+        }
         let task = Task {
             defer {
                 running = []
@@ -552,7 +565,7 @@ struct Connection: Codable {
                 tasks[agent] = nil
             }
             do {
-                var answer = try await turn.run(progress: { [weak self] value in self?.phase = value }, using: client)
+                var answer = try await turn.run(progress: { [weak self] value in self?.phase = value }, using: watched)
                 try Task.checkCancellation()
                 let prompt = Message(author: nil, text: question)
                 answer.work = WorkRecord(
@@ -566,7 +579,15 @@ struct Connection: Codable {
             } catch {
                 let reason = Task.isCancelled ? .cancelled : (error as? WorkspaceFailure ?? .client)
                 if reason == .signIn { accounts[agent] = .signIn }
-                failures[agent] = reason.message
+                if reason == .limit, turn.api[agent] == nil { limited = agent }
+                failures[agent] = explain(reason, for: agent)
+                if limited == agent, agent == .chatgpt {
+                    // Codex doesn't say with its error when the plan starts over, only when asked.
+                    Task {
+                        await refreshLimits(using: client)
+                        if limited == agent, failures[agent] != nil { failures[agent] = explain(.limit, for: agent) }
+                    }
+                }
             }
         }
         tasks[agent] = task

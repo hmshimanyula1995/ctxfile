@@ -6,7 +6,7 @@ A native SwiftUI workspace for keeping a conversation across AI agents. Choose a
 
 The current 0.3.0 preview is a local build. Public distribution is pending. For a published release, use the disk image linked from the official ctxfile site, compare its SHA-256 with the release checksum and drag **ctxfile** into **Applications**. Use macOS 14 or newer on Apple silicon. Keep the app in that location if another client uses the MCP configuration it generates.
 
-The app bundles Node and the ctxfile server. Install provider clients separately. Open **Connections**, choose your provider and follow the sign-in flow in Terminal. ctxfile automatically checks the account when Terminal finishes. Use **Refresh** to check again. Check coverage and usage limits with the provider. API keys are optional.
+The app bundles Node and the ctxfile server. Open **Connections** and choose **Set up** next to ChatGPT or Claude. ctxfile runs the provider’s own installer and opens the sign-in: in your browser for ChatGPT, in Claude Code’s own Terminal window for Claude. For the other providers, choose **Get client**, then **Sign in**. ctxfile checks the account when the sign-in ends. Where the client tells how much of your plan is used, Connections shows it. API keys are optional.
 
 ## Try a handoff
 

@@ -4,9 +4,17 @@ The [registry](registry.ts) maps a stable chat ID to one [adapter](contract.ts).
 
 ## Access and model selection
 
-Direct and Lead prefer the provider’s installed CLI. Sign in through **Connections**. The app checks provider status when the login command exits. Use **Refresh** to check again. Saved website cookies are separate. A sign-in check establishes the login method only. Plan coverage, quotas, model availability and client configuration still apply. None of the vendor CLIs ship in the DMG.
+Direct and Lead prefer the provider’s installed CLI. **Set up** in **Connections** installs the CLI if it is missing and opens its sign-in. **Sign in** does the second part only. The app checks provider status when the login ends. Use **Refresh** to check again. Saved website cookies are separate. A sign-in check establishes the login method only. Plan coverage, quotas, model availability and client configuration still apply. None of the vendor CLIs ship in the DMG.
 
 The runner checks the per-user `Library/Application Support/ctxfile/Clients` and `.local/bin` directories, supported app bundles, Homebrew and NVM. Normal turns use a fresh directory and an environment without inherited API keys. Providers can still read their own saved settings. A command failure never retries through a different provider or a paid API.
+
+### Setting up
+
+[setup.ts](../setup.ts) installs a client, lets it sign in and reads what is left of a plan. It does the first two only after a click for that one client.
+
+- **Install** runs the vendor’s own install script, unchanged, in the user’s home. The script has to come over HTTPS from a host listed in the adapter, also after a redirect, and has to be complete. An adapter gets an `installer` only when that script checks its download against a published checksum and never waits for an answer. Check both again when a vendor changes its script. The script finds `~/.local/bin` in its `PATH`, so it has no reason to edit shell settings. An `installer` entry needs the same host in `Agent.installerHost` and in the [shared fixture](../../Tests/Fixtures/setup.json).
+- **Sign-in** always runs in the vendor’s unmodified client. ctxfile gets no password, code or token, and only asks for the status afterwards. `signsInByBrowser` is for clients that open the browser and finish by themselves. Claude Code signs in in its own Terminal window, because Anthropic’s terms don’t let other apps offer that login. Keep it that way.
+- **Limits** come from the client: `limits` asks for them without using the plan, `limitsIn` reads them from the output of an answer. Clients without either show none. Never estimate them.
 
 **Model** accepts an ID supported by the installed CLI. Reset clears the override. Optional API connections use their own model IDs and Keychain entries. **Direct & Lead** opts that provider into API billing for the app session. Review shows the route before sending. API comparison sends independently to each selected endpoint.
 
@@ -14,12 +22,14 @@ The runner checks the per-user `Library/Application Support/ctxfile/Clients` and
 
 - ID `chatgpt`, mentions `@ChatGPT` and `@Codex`. The app also checks the Codex binaries inside ChatGPT.app and Codex.app.
 - Use `codex login`. The probe `codex login status` must identify ChatGPT. Inspect [authentication](https://developers.openai.com/codex/auth/) and [non-interactive execution](https://developers.openai.com/codex/noninteractive/) when upgrading.
+- Installer: `https://chatgpt.com/codex/install.sh` with `CODEX_NON_INTERACTIVE=1`, which answers its questions with no. Limits: `account/rateLimits/read` of `codex app-server`. `codex app-server generate-json-schema --out <folder>` writes the schema of the installed version.
 - Baseline CLI 0.179.0. The adapter uses ephemeral, read-only `codex exec`, stdin and JSON lines. Only the last agent message of a completed turn becomes a reply. Check `codex exec --help` and feature flags on upgrades.
 - API uses OpenAI Chat Completions. Interactive coding sessions are a separate, reviewed workspace-write launch with approval prompts and the project MCP server.
 
 ## Claude · [claude.ts](claude.ts)
 
 - ID `claude`, mention `@Claude`. Use `claude auth login --claudeai`. The JSON status must indicate an authenticated first-party claude.ai account.
+- Installer: `https://claude.ai/install.sh`, which redirects to `downloads.claude.ai`. Limits: the `rate_limit_event` line that comes with an answer. No command tells them alone, so they show after the first question.
 - Baseline Claude Code 2.1.319. Check `claude --help` and `claude auth status --help` against the [CLI reference](https://code.claude.com/docs/en/cli-reference) and [account terms](https://code.claude.com/docs/en/legal-and-compliance). Normal turns use print mode, stdin, safe mode, no tools, no persisted session and plain output.
 - API uses Anthropic Messages and extracts text blocks. Interactive handoffs launch Claude Code with manual permission prompts and a project MCP configuration.
 

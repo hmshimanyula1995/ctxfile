@@ -1,0 +1,21 @@
+{
+  "installers": { "chatgpt": "chatgpt.com", "claude": "claude.ai" },
+  "browser": ["chatgpt"],
+  "requests": [
+    { "action": "install", "agent": "chatgpt" },
+    { "action": "signIn", "agent": "chatgpt" },
+    { "action": "limits" }
+  ],
+  "limited": {
+    "error": "limit",
+    "limits": {
+      "claude": {
+        "windows": [
+          { "minutes": 300, "used": 100, "resets": 1798650600 },
+          { "minutes": 10080, "used": 4 }
+        ],
+        "reached": true
+      }
+    }
+  }
+}

@@ -138,7 +138,7 @@ struct Conversation: Identifiable, Codable, Sendable {
 
 enum WorkspaceFailure: String, Error, Sendable {
     case sync, paused, github, branch, publish, session, sessionInUse
-    case missing, signIn, client, plan, timeout, blocked
+    case missing, install, signIn, client, plan, timeout, blocked
     case file, limit, update, microphone, provider, credential, folder, invalid, offline, helper, keychain, connection, history, historyInUse, cancelled
     var message: String {
         switch self {
@@ -150,7 +150,8 @@ enum WorkspaceFailure: String, Error, Sendable {
             "Choose a GitHub repository with a published feature branch, an origin default branch and a signed-in GitHub CLI."
         case .publish:
             "Couldn’t confirm the draft. Check GitHub for an existing pull request, then review the branch again."
-        case .missing: "Install the provider’s client from Connections, then refresh."
+        case .missing: "Set up this provider in Connections, then retry."
+        case .install: "The installer couldn’t finish. Check your connection and try again, or get the client from the provider’s page."
         case .signIn: "Sign in with your provider in Connections, then retry."
         case .client: "The client couldn’t finish. Check sign-in, plan access and client updates."
         case .plan: "The lead couldn’t make a valid plan. Try again or choose Direct."

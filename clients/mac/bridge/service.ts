@@ -17,8 +17,9 @@ import { IngestStore, ingestInputSchema, readBehaviorState, renderThreadResume }
 import type { AgentModel, MemoryMap } from "../shared/voice.js";
 import { accounts, codingCommand, loginCommand, subscription, type ClientFailure } from "./clients.js";
 
-import { providers, clientAgent } from "./providers/registry.js";
-import { chat, modelID } from "./providers/contract.js";
+import { providers, clientAgent, type Agent } from "./providers/registry.js";
+import { chat, modelID, type PlanLimits } from "./providers/contract.js";
+import { install, limits, signIn } from "./setup.js";
 
 import { branch, draftPull, reviewBranch, type Branch } from "./github.js";
 import { sessionRequests, sessionAction, type SessionResult } from "./sessions.js";
@@ -51,8 +52,11 @@ interface Result extends SessionResult, UnifiedResult, CloudResult {
   text?: string;
   /** Which model wrote the text, when its client says. */
   model?: AgentModel;
+  /** How much of each plan is used, for the clients that say. */
+  limits?: Partial<Record<Agent, PlanLimits>>;
   error?:
     | ClientFailure
+    | "install"
     | "sync"
     | "paused"
     | "session"
@@ -94,6 +98,9 @@ const schema = z.discriminatedUnion("action", [
   }),
   z.strictObject({ action: z.literal("accounts") }),
   z.strictObject({ action: z.literal("login"), agent: clientAgent }),
+  z.strictObject({ action: z.literal("install"), agent: clientAgent }),
+  z.strictObject({ action: z.literal("signIn"), agent: clientAgent }),
+  z.strictObject({ action: z.literal("limits") }),
   z.strictObject({
     action: z.literal("subscription"),
     agent: clientAgent,
@@ -394,6 +401,14 @@ export async function perform(raw: unknown, services: DesktopServices): Promise<
     const command = loginCommand(input.agent, services.clientHome);
     return command ? { text: command } : { error: "missing" };
   }
+  const stoppable = <T>(work: (signal: AbortSignal) => Promise<T>) => (services.signal ? work(services.signal) : untilStopped(work));
+  const home = services.clientHome;
+  if (input.action === "install") return stoppable((signal) => install({ agent: input.agent, home, signal, request: services.request }));
+  if (input.action === "signIn") return stoppable((signal) => signIn({ agent: input.agent, home, signal }));
+  if (input.action === "limits") {
+    const known = await stoppable((signal) => Promise.all(clientAgent.options.map(async (agent) => [agent, await limits({ agent, home, signal })] as const)));
+    return { limits: Object.fromEntries(known.filter(([, plan]) => plan !== undefined)) };
+  }
   if (input.action === "subscription") {
     const prompt = [
       "Reply directly in text. Do not use tools, run commands, open files or take external actions.",
@@ -404,8 +419,9 @@ export async function perform(raw: unknown, services: DesktopServices): Promise<
     ].join("\n\n");
     const turn = (signal: AbortSignal) =>
       subscription({ agent: input.agent, prompt, model: input.model, home: services.clientHome, signal });
-    const answer = await (services.signal ? turn(services.signal) : untilStopped(turn));
-    return "text" in answer ? { ...answer, text: clean(answer.text).slice(0, 60000) } : answer;
+    const { limits: plan, ...answer } = await stoppable(turn);
+    const known = plan ? { limits: { [input.agent]: plan } } : {};
+    return "text" in answer ? { ...answer, ...known, text: clean(answer.text).slice(0, 60000) } : { ...answer, ...known };
   }
   if (input.action === "sanitize") return { text: clean(input.text) };
   if (input.action === "ask") return ask(input, services.request);

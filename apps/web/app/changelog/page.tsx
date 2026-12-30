@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { PageIntro } from "@/components/PageIntro";
 import type { Metadata } from "next";
 import { SiteNav } from "@/components/SiteNav";
@@ -19,6 +20,30 @@ export default function Changelog() {
         </PageIntro>
 
         <div className="log-list">
+          <article className="log-entry">
+            <span className="log-date">Next</span>
+            <div className="log-body">
+              <span className="log-tag">Next Mac preview</span>
+              <h2>Set up your agents with one click</h2>
+              <p>
+                <strong>Set up</strong> in Connections installs Codex or Claude Code with the provider’s own
+                installer and opens the sign-in. For Codex that happens in your browser, without Terminal.
+              </p>
+              <ul>
+                <li>
+                  See how much of your ChatGPT and Claude plans is used, and{" "}
+                  <Link href="/docs/providers#limits">when they start over</Link>.
+                </li>
+                <li>
+                  When a plan is used up in the middle of a task, pass the question and the thread on to another
+                  agent with one click.
+                </li>
+                <li>
+                  You sign in with the provider. ctxfile never sees your password and doesn’t keep a sign-in.
+                </li>
+              </ul>
+            </div>
+          </article>
           <article className="log-entry">
             <span className="log-date">Next</span>
             <div className="log-body">

@@ -49,10 +49,29 @@ export default function Providers() {
       }
     >
       <p>
-        In the <Link href="/mac">Mac preview</Link>, open <strong>Connections</strong>. Use{" "}
-        <strong>Get client</strong> if needed, then <strong>Sign in</strong> and finish in the provider’s own
-        flow. When Terminal finishes, ctxfile checks the account automatically. If the status still looks
-        out of date, choose <strong>Refresh</strong>. You can also sign in with the commands below.
+        In the <Link href="/mac">Mac preview</Link>, open <strong>Connections</strong> and choose{" "}
+        <strong>Set up</strong>. ctxfile installs the provider’s own client if it is missing, opens its
+        sign-in and notices when you are done. If the status still looks out of date, choose{" "}
+        <strong>Refresh</strong>. You can also sign in with the commands below.
+      </p>
+      <ul>
+        <li>
+          <strong>ChatGPT</strong>: installs Codex and uses your browser for the sign-in, without Terminal.
+        </li>
+        <li>
+          <strong>Claude</strong>: installs Claude Code, which asks you to sign in in its own Terminal window.
+        </li>
+        <li>
+          <strong>Gemini, Grok and Muse</strong>: choose <strong>Get client</strong> to install it from the
+          provider’s page, then <strong>Sign in</strong>.
+        </li>
+      </ul>
+      <p>
+        Set up runs the installer that the provider publishes, from <code>chatgpt.com</code> or{" "}
+        <code>claude.ai</code>, and only when you click. It puts the client in your home folder and leaves
+        your shell settings alone, so add <code>~/.local/bin</code> to your <code>PATH</code> if you also want
+        to use it in Terminal. ctxfile never sees your password and doesn’t keep a sign-in: that stays between
+        you, the client and the provider.
       </p>
       <div className="table-scroll provider-table">
         <table>
@@ -116,6 +135,16 @@ export default function Providers() {
         <Link href="/docs/mac#desktop">Continue in</Link> from the workspace. It creates a linked local
         desktop session. The Open menu only launches the destination.
       </p>
+      <h2 id="limits">See what is left of your plan</h2>
+      <p>
+        Connections shows how much of your plan is used and when it starts over, for the clients that say:
+        Codex when you open the page, Claude Code with each answer. Asking uses nothing of your plan. The
+        other clients don’t report it, so ctxfile shows nothing rather than a guess.
+      </p>
+      <p>
+        When a plan is used up in the middle of a task, the message says when it starts over and offers to ask
+        another signed-in agent. That agent gets your question together with the thread so far.
+      </p>
       <h2>Choose a model</h2>
       <p>
         Open the gear for a client. Enter a model ID available to that account or choose{" "}
@@ -141,8 +170,8 @@ export default function Providers() {
           before sending.
         </li>
         <li>
-          <strong>Install</strong> means the app couldn’t find the executable. Check the client’s installation
-          location and refresh Connections. The app checks common Homebrew, user and NVM locations.
+          <strong>Install</strong> means the app couldn’t find the executable. Choose <strong>Set up</strong>{" "}
+          or, if you have the client already, check where it is installed and refresh Connections. The app checks common Homebrew, user and NVM locations.
         </li>
       </ul>
       <h2 id="api">Use an API or local model</h2>

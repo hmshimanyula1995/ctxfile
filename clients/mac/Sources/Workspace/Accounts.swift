@@ -169,6 +169,10 @@ extension WorkspaceModel {
         do {
             let status = try await run(Request(action: "accounts")).accounts ?? [:]
             accounts = Dictionary(uniqueKeysWithValues: Agent.web.map { ($0, status[$0.rawValue] ?? .missing) })
+            // What was solved some other way since, such as in Terminal, is no problem any more.
+            setupProblems = setupProblems.filter { agent, problem in
+                accounts[agent] != .ready && (problem != .install || accounts[agent] == .missing)
+            }
             if active.lead == nil { active.lead = lead }
         } catch { if !Task.isCancelled { report(error) } }
     }
@@ -197,12 +201,11 @@ extension WorkspaceModel {
             // Terminal runs outside the app. Wait for the script to exit even if
             // the user returns early or a previous status request is still running.
             let deadline = ContinuousClock.now + .seconds(600)
-            while FileManager.default.fileExists(atPath: file.path) || checking || locked {
+            while FileManager.default.fileExists(atPath: file.path) {
                 guard ContinuousClock.now < deadline else { return }
                 do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
             }
-            guard !Task.isCancelled else { return }
-            await refreshAccounts(using: run)
+            await refreshWhenFree(using: run)
         }
     }
 

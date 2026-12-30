@@ -44,13 +44,12 @@ export default function MacGuide() {
       <h2>Start with two clients</h2>
       <ol>
         <li>
-          Open ctxfile from Applications. The app bundles Node and the ctxfile server. Install each provider’s
-          own client separately.
+          Open ctxfile from Applications. The app bundles Node and the ctxfile server.
         </li>
         <li>
-          Open <strong>Connections</strong>. Use <strong>Sign in</strong> to start a provider’s login in
-          Terminal. ctxfile checks your account automatically when the command finishes. See{" "}
-          <Link href="/docs/providers">provider sign-in</Link> for each client.
+          Open <strong>Connections</strong> and choose <strong>Set up</strong> next to ChatGPT or Claude. It
+          installs the provider’s own client and opens the sign-in. For the others, get the client from the
+          provider first. See <Link href="/docs/providers">provider sign-in</Link> for each one.
         </li>
         <li>
           Use the gear next to an agent to set a default for new threads. Leave the model ID blank for

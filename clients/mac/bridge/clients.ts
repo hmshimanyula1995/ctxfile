@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import type { AgentModel } from "../shared/voice.js";
 import { Family } from "./family.js";
 import { boundary } from "./protection.js";
-import { CONTROL_WAIT, modelID, type Models, type Output } from "./providers/contract.js";
+import { CONTROL_WAIT, modelID, type Models, type Output, type PlanLimits } from "./providers/contract.js";
 import { clientAgent, providers, type Agent } from "./providers/registry.js";
 
 type Account = "missing" | "installed" | "signIn" | "ready";
@@ -28,7 +28,12 @@ type Job = {
   /** Output cap in characters. Work runs stream file contents, so they need more room. */
   cap?: number;
 } & (
-  | { terminal?: false; input?: string }
+  | {
+      terminal?: false;
+      input?: string;
+      /** For clients that only answer as long as they could be asked more. The input closes once this has the answer. */
+      answered?: (line: string) => boolean;
+    }
   | { terminal: true; input?: never }
 );
 
@@ -84,8 +89,10 @@ export async function execute({
   limits,
   extra,
   cap = 4_000_000,
+  ...job
 }: Job): Promise<Output> {
   cancel?.throwIfAborted();
+  const answered = "answered" in job ? job.answered : undefined;
   return new Promise((resolve, reject) => {
     // macOS script provides a PTY for desktop launchers that require one. It passes
     // argv directly and discards the recording. Never put prompt text in argv.
@@ -130,10 +137,11 @@ export async function execute({
         if (stream === "stdout") clearTimeout(quiet);
         if (output[stream].length + data.length > cap) stop();
         else output[stream] += data;
-        if (!line || stream !== "stdout") return;
+        if (!(line || answered) || stream !== "stdout") return;
         const rows = (partial + data).split("\n");
         partial = rows.pop() ?? "";
-        rows.forEach(line);
+        if (line) rows.forEach(line);
+        if (answered && rows.some(answered)) child.stdin?.end();
       });
     }
     child.on("error", (error) => {
@@ -159,7 +167,8 @@ export async function execute({
     child.stdin?.on("error", (error: NodeJS.ErrnoException) => {
       if (error.code !== "EPIPE") stop();
     });
-    child.stdin?.end(input);
+    if (answered) child.stdin?.write(input ?? "");
+    else child.stdin?.end(input);
   });
 }
 
@@ -352,7 +361,7 @@ export async function subscription({
   signal,
   project,
   control,
-}: TurnOptions): Promise<{ text: string; model?: AgentModel } | { error: ClientFailure }> {
+}: TurnOptions): Promise<({ text: string; model?: AgentModel } | { error: ClientFailure }) & { limits?: PlanLimits }> {
   const client = locate(agent, home);
   if (!client) return { error: "missing" };
   const cwd = mkdtempSync(join(tmpdir(), "ctxfile-turn-"));
@@ -364,6 +373,7 @@ export async function subscription({
     model ??= known?.usual && modelID.parse(known.usual.id);
     if (!model && adapter.models?.required) return { error: "client" };
     let used = model;
+    let limits: PlanLimits | undefined;
     const promptFile = () => {
       const file = join(cwd, "question.txt");
       writeFileSync(file, prompt, { flag: "wx", mode: 0o600 });
@@ -388,14 +398,16 @@ export async function subscription({
       line: (row) => {
         const answering = modelID.safeParse(adapter.model?.(row));
         if (answering.success) used = answering.data;
+        limits = adapter.limitsIn?.(row) ?? limits;
         const step = adapter.step?.(row);
         if (step) project?.step?.(step);
       },
     });
     if (result.stopped) return { error: result.silent ? "blocked" : "timeout" };
     const text = result.code === 0 && adapter.answer(result.stdout);
-    if (!text) return { error: cause(agent, result) };
-    return { text, ...(used ? { model: named(agent, used, known) } : {}) };
+    const plan = limits ? { limits } : {};
+    if (!text) return { error: cause(agent, result), ...plan };
+    return { text, ...(used ? { model: named(agent, used, known) } : {}), ...plan };
   } catch {
     return { error: "client" };
   } finally {

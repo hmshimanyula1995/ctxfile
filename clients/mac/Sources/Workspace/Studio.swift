@@ -155,6 +155,11 @@ struct Studio: View {
                                 AgentMark(agent: agent, size: 23)
                                 Text(agent.name).bold()
                                 Text(failure).foregroundStyle(.secondary)
+                                if let other = model.standIn(for: agent) {
+                                    Spacer()
+                                    Button("Ask \(other.name) instead") { model.askInstead(other) }.disabled(model.locked)
+                                        .help("Sends your question and this thread to \(other.name)")
+                                }
                             }
                         }
                     }

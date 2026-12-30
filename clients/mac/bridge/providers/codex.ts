@@ -2,7 +2,7 @@ import { homedir } from "node:os";
 import { dirname } from "node:path";
 import { z } from "zod";
 import { linkedFolders, places, real, secretFiles, secretFilesAround, secretFolders, signIns } from "../protection.js";
-import { chat, CONTROL_WAIT, modelArgs, type ProviderAdapter } from "./contract.js";
+import { chat, CONTROL_WAIT, modelArgs, type PlanLimits, type PlanWindow, type ProviderAdapter } from "./contract.js";
 
 const event = z.object({
   type: z.string(),
@@ -20,6 +20,44 @@ const event = z.object({
 const catalog = z.object({
   models: z.array(z.object({ slug: z.string(), display_name: z.string(), visibility: z.string(), priority: z.number() })),
 });
+
+const window = z.object({ usedPercent: z.number(), windowDurationMins: z.number().nullish(), resetsAt: z.number().nullish() });
+const allowance = z.object({
+  id: z.literal(2),
+  result: z.object({
+    ordinaryUsageAllowed: z.boolean().nullish(),
+    rateLimits: z.object({ primary: window.nullish(), secondary: window.nullish(), rateLimitReachedType: z.string().nullish() }),
+  }),
+});
+
+/** The answer to the second question asked below; "none" when Codex has no limits to tell. */
+function limitsOf(line: string): PlanLimits | "none" | undefined {
+  try {
+    const row: unknown = JSON.parse(line);
+    if (!z.object({ id: z.literal(2) }).safeParse(row).success) return;
+    const answer = allowance.safeParse(row).data?.result;
+    if (!answer) return "none";
+    const { primary, secondary, rateLimitReachedType } = answer.rateLimits;
+    const windows = [primary, secondary].flatMap((item): PlanWindow[] =>
+      item
+        ? [{
+            used: Math.max(0, Math.min(100, Math.round(item.usedPercent))),
+            ...(item.windowDurationMins ? { minutes: item.windowDurationMins } : {}),
+            ...(item.resetsAt ? { resets: item.resetsAt } : {}),
+          }]
+        : [],
+    );
+    return windows.length > 0 ? { windows, reached: rateLimitReachedType != null || answer.ordinaryUsageAllowed === false } : "none";
+  } catch {
+    return;
+  }
+}
+
+const question = [
+  { id: 1, method: "initialize", params: { clientInfo: { name: "ctxfile", title: "ctxfile", version: "0" } } },
+  { method: "initialized" },
+  { id: 2, method: "account/rateLimits/read", params: null },
+];
 
 function read(line: string) {
   try {
@@ -70,6 +108,18 @@ export const codex: ProviderAdapter = {
     "/Applications/Codex.app/Contents/Resources",
   ],
   login: ["login"],
+  signsInByBrowser: true,
+  // It would ask to start Codex and to remove other copies of it.
+  installer: {
+    url: "https://chatgpt.com/codex/install.sh",
+    hosts: ["chatgpt.com", "releases.openai.com"],
+    environment: { CODEX_NON_INTERACTIVE: "1" },
+  },
+  limits: {
+    args: ["app-server", "--listen", "stdio://", ...["hooks", "plugins", "apps"].flatMap((feature) => ["--disable", feature])],
+    input: question.map((row) => JSON.stringify(row) + "\n").join(""),
+    read: limitsOf,
+  },
   coding: (server, prompt) => [
     "--sandbox",
     "workspace-write",
