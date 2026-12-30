@@ -194,6 +194,16 @@ describe("codex session connector", () => {
     expect(connector.isEnabled(config)).toBe(true);
   });
 
+  it("doesn't take the first words it reads of a long chat for its beginning", async () => {
+    const said = (n: number) => JSON.stringify({ timestamp: `2026-07-10T1${n}:00:00.000Z`, type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: `${n} ${"x".repeat(200_000)}` }] } });
+    const bare = JSON.stringify({ type: "session_meta", payload: { id: "aaa", cwd: projectRoot } });
+    const dated = JSON.stringify({ timestamp: "2026-07-10T09:00:00.000Z", type: "session_meta", payload: { id: "bbb", cwd: projectRoot } });
+    for (const [n, first] of [bare, dated].entries()) writeRollout(`rollout-2026-07-10T09-00-0${n}-x.jsonl`, [first, said(0), said(1), said(2), said(3)], 2_000 - n);
+    writeRollout("rollout-2026-07-10T09-00-02-x.jsonl", [JSON.stringify({ type: "session_meta", payload: { id: "ccc", cwd: projectRoot } }), said(0).replace("x".repeat(200_000), "")], 1_000);
+    const starts = Object.fromEntries((await snapshot()).sessions!.map((session) => [session.sessionId, session.startedAt]));
+    expect(starts).toEqual({ aaa: null, bbb: "2026-07-10T09:00:00.000Z", ccc: "2026-07-10T10:00:00.000Z" });
+  });
+
   it("scopes by session_meta cwd and orders by recency", async () => {
     writeRollout(
       "rollout-2026-07-10T09-00-00-aaa.jsonl",

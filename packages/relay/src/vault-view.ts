@@ -21,7 +21,7 @@ import {
   type VaultView,
 } from "ctxfile";
 import type { KeyProvider } from "./keyring.js";
-import type { RelayDb, VaultRow } from "./store.js";
+import { VaultFull, type RelayDb, type VaultRow } from "./store.js";
 
 /**
  * Standard-mode serving (§3): unwrap the vault's data key via the keyring,
@@ -344,7 +344,13 @@ async function upsertThreadBlob({ db, vault, dataKey }: OpenVault, title: string
     }
     const data = await encryptBlob(dataKey, textEncoder.encode(JSON.stringify(payload)), blobId);
     const meta = { id: blobId, version: payload.last_active, deleted: false };
-    if (db.putBlobIf(vault.id, blobId, meta, data, existing?.meta.version ?? null) !== "conflict") return;
+    try {
+      if (db.putBlobIf(vault.id, blobId, meta, data, existing?.meta.version ?? null) !== "conflict") return;
+    } catch (error) {
+      // What belongs to the thread is stored by now, and to say that it isn't would have it sent again.
+      if (error instanceof VaultFull) return;
+      throw error;
+    }
   }
 }
 

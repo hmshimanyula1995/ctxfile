@@ -53,7 +53,7 @@ import {
 } from "ctxfile";
 import { z } from "zod";
 import type { KeyProvider } from "./keyring.js";
-import type { RelayDb, VaultRow } from "./store.js";
+import { MANAGE_SCOPE, type RelayDb, type VaultRow } from "./store.js";
 import {
   inThread,
   loadView,
@@ -144,10 +144,9 @@ export function createVaultMcpServer(options: VaultServerOptions): McpServer {
       if (!grant.thread || scope === "read:tasks" || scope === "write:tasks") return false;
       return scope === "read:context" ? true : grant.permission === "read+ingest";
     }
-    // Only a full legacy device token (both old scopes) is read as holding the
-    // task scopes; a narrower token never gains them by upgrade.
-    const legacyDevice = options.scopes.includes("read:context") && options.scopes.includes("write:sessions");
-    if (scope === "read:tasks" || scope === "write:tasks") return options.scopes.includes(scope) || legacyDevice;
+    // Only a device's token is read as holding the task scopes. One for an app
+    // has what it was given and nothing else.
+    if (scope === "read:tasks" || scope === "write:tasks") return options.scopes.includes(scope) || options.scopes.includes(MANAGE_SCOPE);
     return options.scopes.includes(scope);
   };
   const server = new McpServer({ name: "ctxfile-relay", version: options.version }, { instructions: SERVER_INSTRUCTIONS });

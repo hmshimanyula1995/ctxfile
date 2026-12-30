@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
@@ -79,6 +79,18 @@ describe("fileConnector", () => {
       writeFileSync(path.join(home, "my-list"), "deep/\n");
       execFileSync("git", ["config", "core.excludesFile", "/dev/null"], { cwd: dir });
       expect(await read()).toEqual(["keys.txt", "shop/shared.local", "x.swp"]);
+      // Also when that setting is in a file of its own.
+      renameSync(path.join(home, ".gitconfig"), path.join(home, "more.gitconfig"));
+      writeFileSync(path.join(home, ".gitconfig"), "[include]\n\tpath = ~/more.gitconfig\n");
+      expect(await read()).toEqual(["keys.txt", "shop/shared.local", "x.swp"]);
+      if (process.platform === "win32") return;
+      // Git follows a link to the user's own list, and none that the project brings.
+      renameSync(path.join(home, "my-list"), path.join(home, "dotfiles-list"));
+      symlinkSync(path.join(home, "dotfiles-list"), path.join(home, "my-list"));
+      writeFileSync(path.join(home, "secret-list"), "keys.txt\n");
+      rmSync(path.join(dir, ".gitignore"));
+      symlinkSync(path.join(home, "secret-list"), path.join(dir, ".gitignore"));
+      expect(await read()).toEqual(["a.local", "keys.txt", "shop/a.local", "shop/shared.local", "x.swp"]);
     } finally {
       vi.unstubAllEnvs();
       rmSync(home, { recursive: true, force: true });

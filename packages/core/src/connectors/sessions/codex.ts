@@ -45,15 +45,16 @@ function readTailLines(filePath: string, maxBytes: number): string {
   return text;
 }
 
-function sessionMeta(firstLine: string | null): { cwd: string; id: unknown } | null {
+function sessionMeta(firstLine: string | null): { cwd: string; id: unknown; startedAt: string | null } | null {
   if (firstLine === null) return null;
   try {
     const parsed = JSON.parse(firstLine) as {
       type?: string;
+      timestamp?: unknown;
       payload?: { cwd?: unknown; id?: unknown };
     };
     if (parsed.type === "session_meta" && typeof parsed.payload?.cwd === "string") {
-      return { cwd: parsed.payload.cwd, id: parsed.payload.id };
+      return { cwd: parsed.payload.cwd, id: parsed.payload.id, startedAt: typeof parsed.timestamp === "string" ? parsed.timestamp : null };
     }
   } catch {
     /* unparseable header */
@@ -208,7 +209,8 @@ export function createCodexConnector(options: CodexConnectorOptions = {}): Conne
         return {
           source: "codex",
           sessionId: sessionIdOr(meta.id, path.basename(file.filePath, ".jsonl").replace(/^rollout-/, "")),
-          startedAt: turns[0]?.timestamp ?? null,
+          // Of a long chat only the end is read, and what stands first there isn't its beginning.
+          startedAt: meta.startedAt ?? (statSync(file.filePath).size > maxTailBytes ? null : (turns[0]?.timestamp ?? null)),
           lastActiveAt: turns[turns.length - 1]?.timestamp ?? new Date(file.mtimeMs).toISOString(),
           turnCount: turns.length,
           digest: digest(turns, maxTokensPerSession),

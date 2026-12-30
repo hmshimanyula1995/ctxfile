@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
+import type { ResolvedConfig } from "./config.js";
 import type { UnnamedSave } from "./ingest.js";
 import { dataFoldersBelow } from "./permissions.js";
 import { IngestStore } from "./storage/ingest-store.js";
@@ -28,5 +29,6 @@ export function privateAt(data: string, root: string): Saved {
 
 export const together = (...saved: Saved[]): Saved => ({ ids: saved.flatMap(({ ids }) => ids), unnamed: saved.flatMap(({ unnamed }) => unnamed) });
 
-/** Of the folders in a project that keep their data in a place of their own. Their chats are about the project too. */
-export const privateBelow = (root: string, homedir?: string): Saved => together(...dataFoldersBelow(root, homedir).map((folder) => privateAt(folder.data, folder.root)));
+/** Of the folders in a project that keep their data somewhere else than the project does. Their chats are about it too. */
+export const privateBelow = ({ root, cacheDir, ownDir }: ResolvedConfig, homedir?: string): Saved =>
+  together(...(cacheDir === ownDir ? [] : [privateAt(ownDir, root)]), ...dataFoldersBelow(root, homedir).map((folder) => privateAt(folder.data, folder.root)));

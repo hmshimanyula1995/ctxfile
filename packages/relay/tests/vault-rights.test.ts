@@ -1,8 +1,10 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { createVault, deriveBlobId, encryptBlob, ingestInputSchema, IngestStore, openVaultSync, type VaultConfig } from "ctxfile";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadRelayConfig } from "../src/config.js";
 import { createRelayContext, startRelay, type RelayContext, type RunningRelay } from "../src/http.js";
 import { APP_SCOPES, DEVICE_SCOPES, RelayDb } from "../src/store.js";
@@ -37,6 +39,19 @@ const ask = (token: string, method: string, route: string, body?: unknown, heade
 const data = (bytes: number) => Buffer.alloc(bytes).toString("base64");
 const put = (id: string, version: unknown, bytes: number) => ask(vault.token, "PUT", `/v1/blobs/${id}`, { version, data_b64: data(bytes) });
 
+/** What an app sees with this token, and why it may not look at tasks. */
+async function listed(token: string): Promise<{ tools: string[]; refusal: string | null }> {
+  const client = new Client({ name: "chat", version: "1" });
+  await client.connect(new StreamableHTTPClientTransport(new URL(`${relay.publicUrl}/mcp`), { requestInit: { headers: { authorization: `Bearer ${token}` } } }));
+  try {
+    const tools = (await client.listTools()).tools.map(({ name }) => name);
+    const answer = await client.callTool({ name: "list_tasks", arguments: {} });
+    return { tools, refusal: answer.isError ? JSON.stringify(answer.content) : null };
+  } finally {
+    await client.close();
+  }
+}
+
 describe("a token made for a chat app", () => {
   it("reads and saves, and can't take the vault away from its owner", async () => {
     const made = await operator("tokens", "create", "--vault", vault.vaultId, "--name", "chat", "--for", "app", "--data-dir", dir);
@@ -44,6 +59,13 @@ describe("a token made for a chat app", () => {
     expect(JSON.parse(ctx.db.resolveToken(token)!.scopes)).toEqual([...APP_SCOPES]);
     const initialize = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "chat", version: "1" } } };
     expect((await ask(token, "POST", "/mcp", initialize, { accept: "application/json, text/event-stream" })).status).toBe(200);
+
+    const { tools } = await listed(token);
+    expect(tools).toEqual(expect.arrayContaining(["list_tasks", "save_session"]));
+    // Without the scopes for tasks it can't do anything with them, though it reads and saves.
+    const narrow = (await operator("tokens", "create", "--vault", vault.vaultId, "--name", "chat", "--for", "app", "--scopes", "read:context,write:sessions", "--data-dir", dir)).out.trim();
+    expect((await listed(narrow)).refusal).toMatch(/read:tasks/);
+    expect((await listed(token)).refusal).toBeNull();
 
     const before = ctx.db.getVault(vault.vaultId);
     const wraps = { wrapped_passphrase_b64: "x", wrapped_recovery_b64: "y" };
@@ -114,6 +136,11 @@ describe("a vault", () => {
     expect((await put(a, 3, 100_001)).status).toBe(507);
     expect((await put(a, 4, 10)).status).toBe(200);
     expect((await put(b, 2, 60_000)).status).toBe(200);
+    // The count is kept up, and a write that fails doesn't change it.
+    const { stored_bytes, real } = ctx.db.db
+      .prepare("SELECT stored_bytes, (SELECT SUM(LENGTH(data) + 200) FROM blobs WHERE vault_id = vaults.id) AS real FROM vaults WHERE id = ?")
+      .get(vault.vaultId) as { stored_bytes: number; real: number };
+    expect(stored_bytes).toBe(real);
     // Empty records take room too.
     let status = 200;
     for (let n = 0; n < 110 && status === 200; n += 1) status = (await put(n.toString(16).padStart(32, "c"), 1, 390)).status;
@@ -121,6 +148,26 @@ describe("a vault", () => {
     expect(loadRelayConfig({ dataDir: dir }, {}).maxVaultBytes).toBe(512 * 1024 * 1024);
     expect(loadRelayConfig({ dataDir: dir }, { CTXFILE_RELAY_MAX_VAULT_MB: "0" }).maxVaultBytes).toBe(0);
     expect(() => loadRelayConfig({ dataDir: dir }, { CTXFILE_RELAY_MAX_VAULT_MB: "much" })).toThrow(/number of megabytes/);
+  });
+
+  it("that is full still takes deletions, and says how much stayed behind", async () => {
+    const desk = new IngestStore(path.join(dir, "full.db"));
+    const save = (id: string, thread: string, size: number) =>
+      desk.ingest("/work/app", ingestInputSchema.parse({ ctxfile_ingest_schema: "2", source: { harness: "cursor" }, session: { session_id: id, summary: "s", transcript: "t".repeat(size), thread } }), Date.now(), "save_session");
+    const sync = async () => (await openVaultSync(vault, PASSPHRASE, desk, "/work/app")).sync();
+    const told = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    save("big", "One", 90_000);
+    expect(await sync()).not.toHaveProperty("noRoom");
+    save("next", "Two", 60_000);
+    expect(await sync()).toMatchObject({ noRoom: 1 });
+    // The new thread comes first, and has no room before the deletion went out.
+    save("small", "Three", 100);
+    expect(desk.remove("/work/app", desk.list("/work/app").find((s) => s.sessionId === "big")!.id)).toBe(true);
+    expect(await sync()).not.toHaveProperty("noRoom");
+    const names = (await loadView(ctx.db, ctx.keyring, ctx.db.getVault(vault.vaultId)!)).sessions.map((s) => s.sessionId).sort();
+    expect(names).toEqual(["next", "small"]);
+    told.mockRestore();
+    desk.close();
   });
 
   it("takes no version that nothing could follow", async () => {
@@ -165,11 +212,11 @@ describe("a vault", () => {
     ctx.db.audit({ vaultId: vault.vaultId, actor: "grant:Fire Bob", action: "mcp.save_session", detail: { thread: "Fire Bob", session: "bob-1", harness: "cursor" } });
     ctx.db.audit({ vaultId: vault.vaultId, actor: "Anna's tablet", action: "blob.push", detail: { id: "0a" } });
     ctx.db.audit({ vaultId: "another", actor: "cli", action: "token.create", detail: { name: "stays" } });
-    expect(ctx.db.deleteVault(vault.vaultId, "cli")).toBe(true);
+    expect(ctx.db.deleteVault(vault.vaultId, "Anna's laptop")).toBe(true);
     const rows = ctx.db.auditRows(vault.vaultId);
     expect(JSON.stringify(rows)).not.toMatch(/bob|anna/i);
     expect(rows.map((r) => [r.actor, r.action])).toContainEqual(["grant", "mcp.save_session"]);
-    expect(rows[0]).toMatchObject({ actor: "cli", action: "vault.delete" });
+    expect(rows[0]).toMatchObject({ actor: "token", action: "vault.delete" });
     expect(ctx.db.auditRows("another")[0]!.detail).toContain("stays");
   });
 });

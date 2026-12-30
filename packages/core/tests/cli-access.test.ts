@@ -77,8 +77,17 @@ describe("what the user allows from the terminal", () => {
         expect(kept()).toEqual([true, true]);
         await runSessions(["off", "codex", "--root", root], deps());
         expect(kept()).toEqual([false, true]);
-        await runSessions(["off", "codex", "--everywhere"], deps());
-        expect(kept()).toEqual([false, false]);
+        // Also where another project keeps its data.
+        const other = path.join(home, "other");
+        mkdirSync(other);
+        writeFileSync(path.join(other, ".ctxfile.json"), JSON.stringify({ cacheDir: path.join(home, "own-data") }));
+        confirm.mockResolvedValue(true);
+        await runAllow(["--root", other], deps());
+        const elsewhere = new SnapshotCache(path.join(home, "own-data", "cache.db"));
+        elsewhere.save(other, { meta: { tokensUsed: 1 } } as ContextObject);
+        await runSessions(["off", "codex", "--everywhere", "--root", other], deps());
+        expect([...kept(), elsewhere.latest(other, 60_000) !== null]).toEqual([false, false, false]);
+        elsewhere.close();
       } finally {
         cache.close();
       }

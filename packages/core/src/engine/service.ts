@@ -78,7 +78,7 @@ export function createSnapshotService(
   /** Null when that can't be told. Then a snapshot is made without any chats, and none that has some is used again. */
   function privateChats(): Saved | null {
     try {
-      return ingest ? together(privateIn(ingest, config.root), privateBelow(config.root, deps.homedir)) : { ids: [], unnamed: [] };
+      return ingest ? together(privateIn(ingest, config.root), privateBelow(config, deps.homedir)) : { ids: [], unnamed: [] };
     } catch (error) {
       console.error("ctxfile: can't tell which threads are private, so all chats are left out:", error);
       return null;

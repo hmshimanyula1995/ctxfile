@@ -196,8 +196,10 @@ export async function runMemory(argv: string[], { confirm = confirmOnTerminal }:
         console.error("ctxfile: nothing approved");
         return;
       }
-      const approved = waiting.filter((record) => store.memory.approve(root, record.id));
-      console.error(id === null ? `ctxfile: approved ${approved.length} pending memor${approved.length === 1 ? "y" : "ies"}` : `ctxfile: approved memory #${id}`);
+      const approved = waiting.filter((record) => store.memory.approve(root, record.id, Date.now(), record));
+      const changed = waiting.filter((record) => !approved.includes(record));
+      if (approved.length > 0) console.error(id === null ? `ctxfile: approved ${approved.length} pending memor${approved.length === 1 ? "y" : "ies"}` : `ctxfile: approved memory #${id}`);
+      if (changed.length > 0) console.error(`ctxfile: not approved, because ${changed.length === 1 ? "it" : "they"} changed while you were asked: ${changed.map((record) => `#${record.id}`).join(", ")}. Look again with: ctxfile memory list --pending`);
     });
     return;
   }

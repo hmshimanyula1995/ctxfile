@@ -105,6 +105,9 @@ function storedIn({ projects }: PermissionsFile, root: string): Stored {
   };
 }
 
+/** Every place that the user agreed to as the data folder of a project. */
+export const agreedDataFolders = (homedir = os.homedir()): string[] => [...new Set(Object.values(read(homedir).projects).flatMap(({ data }) => data ?? []))];
+
 /** Folders in this project that keep their data in a place of their own, which the user agreed to. */
 export function dataFoldersBelow(root: string, homedir = os.homedir()): { root: string; data: string }[] {
   const own = realPath(root);

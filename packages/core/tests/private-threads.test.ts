@@ -108,6 +108,12 @@ describe("a private thread", () => {
     const { text } = await call("get_context");
     expect(text).not.toContain("chat this-one");
     for (const other of ["yesterday", "since-then", "elsewhere"]) expect(text).toContain(`chat ${other}`);
+    // Removing what was saved doesn't open the chat.
+    const removed = store().list(root).find((session) => session.summary === "Not for others.")!;
+    expect(store().remove(root, removed.id, now + 60 * 60_000)).toBe(true);
+    const after = (await call("get_context")).text;
+    expect(after).not.toContain("chat this-one");
+    expect(after).toContain("chat since-then");
     // One that says so concerns no other chat, and needs no word about it.
     expect((await call("save_session", { thread: PRIVATE, harness: "codex", session_id: "x", summary: "Me neither." })).text).not.toContain("Tell the user");
     expect((await call("save_session", { thread: PRIVATE, harness: "cursor", summary: "Nor me." })).text).toContain("every Cursor chat about this project from now on");

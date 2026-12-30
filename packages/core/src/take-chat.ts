@@ -24,7 +24,11 @@ export function privateSessions(config: ResolvedConfig, homedir?: string, own = 
     return saved;
   };
   const whole = (root: string): Saved =>
-    kept(JSON.stringify([root]), () => together(root === config.root ? own() : privateAt(loadConfig({ root, homedir }).cacheDir, root), privateBelow(root, homedir)));
+    kept(JSON.stringify([root]), () => {
+      if (root === config.root) return together(own(), privateBelow(config, homedir));
+      const other = loadConfig({ root, homedir });
+      return together(privateAt(other.cacheDir, root), privateBelow(other, homedir));
+    });
   const marked = ({ ids, unnamed }: Saved): PrivateChats => ({ marks: new Set(ids.map(sessionMark)), unnamed });
   return (root, data) => {
     if (root === config.root && data === undefined) return marked(whole(root));

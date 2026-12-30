@@ -649,6 +649,11 @@ async function runSync(argv: string[]): Promise<void> {
         `ctxfile: ${result.tooLarge} record${result.tooLarge === 1 ? "" : "s"} stayed on this computer because this relay doesn't take ${result.tooLarge === 1 ? "one" : "any"} that large (a newer @ctxfile/relay takes every saved conversation)`
       );
     }
+    if (result.noRoom !== undefined) {
+      console.error(
+        `ctxfile: ${result.noRoom} record${result.noRoom === 1 ? "" : "s"} stayed on this computer because the vault is full. Its operator can give it more room with CTXFILE_RELAY_MAX_VAULT_MB`
+      );
+    }
   } finally {
     store.close();
   }

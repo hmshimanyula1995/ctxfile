@@ -112,11 +112,11 @@ describe("ctxfile switch", () => {
     writeFileSync(path.join(folder, "rollout-1.jsonl"), `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);
   }
 
-  function codexChatIn(folder: string, text: string): void {
+  function codexChatIn(folder: string, text: string, id: string): void {
     const chosen = root;
     root = folder;
     mkdirSync(root, { recursive: true });
-    codexChat(text, undefined, "other");
+    codexChat(text, undefined, id);
     root = chosen;
   }
 
@@ -801,7 +801,7 @@ describe("ctxfile switch", () => {
     expect(printed).not.toContain("velvet");
     // Also when that folder keeps its data in a place of its own.
     setSessionSources(whole, ["codex"], home);
-    codexChatIn(path.join(whole, "packages", "other"), "the other velvet plan");
+    codexChatIn(path.join(whole, "packages", "other"), "the other velvet plan", "other");
     expect((await run(["--print"])).printed).toContain("other velvet");
     const other = path.join(whole, "packages", "other");
     writeFileSync(path.join(other, ".ctxfile.json"), JSON.stringify({ cacheDir: path.join(home, "own-data") }));
@@ -811,6 +811,15 @@ describe("ctxfile switch", () => {
     makePrivate("other", other);
     expect(await seen()).not.toContain("other velvet");
     await expect(run(["--print"])).rejects.toThrow(/private thread/);
+    // And the other way round: the project keeps its own apart, and the folder in it doesn't.
+    writeFileSync(path.join(whole, ".ctxfile.json"), JSON.stringify({ cacheDir: path.join(home, "own-data-two") }));
+    const apart = loadConfig({ root: whole });
+    allowSettings(apart, settingsRequest(apart)!.hash, home);
+    codexChatIn(path.join(whole, "packages", "third"), "the third velvet plan", "third");
+    expect((await run(["--print"])).printed).toContain("third velvet");
+    makePrivate("third", path.join(whole, "packages", "third"));
+    await expect(run(["--print"])).rejects.toThrow(/private thread/);
+    rmSync(path.join(whole, ".ctxfile.json"));
     setSessionSources(whole, ["claude-code", "codex"], home);
     // One next to it, with a name that begins the same, is none of its business.
     mkdirSync(`${whole}-two`);

@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import ignore, { type Ignore } from "ignore";
@@ -127,9 +127,10 @@ function collectCandidates(root: string, rules: { ours: IgnoreRules; git: Ignore
   return results;
 }
 
-function readPatterns(file: string): string | null {
+/** A link counts only for the user's own list, as in git: one in the project could lead to any file. */
+function readPatterns(file: string, look: typeof lstatSync = lstatSync): string | null {
   try {
-    return statSync(file).isFile() ? readFileSync(file, "utf8") : null;
+    return look(file).isFile() ? readFileSync(file, "utf8") : null;
   } catch {
     return null; // there is none
   }
@@ -146,9 +147,11 @@ async function gitPatterns(root: string): Promise<Ignore> {
     }
   };
   // Only what the user set: the project's settings could name any file.
-  const [own, inGit] = await Promise.all([ask("config", "--global", "--type=path", "--get", "core.excludesFile"), ask("rev-parse", "--git-path", "info/exclude")]);
-  const files = [own ?? path.join(process.env.XDG_CONFIG_HOME?.trim() || path.join(os.homedir(), ".config"), "git", "ignore"), ...(inGit === null ? [] : [path.resolve(root, inGit)])];
-  return files.reduce((patterns, file) => patterns.add(readPatterns(file) ?? ""), ignore());
+  const [own, inGit] = await Promise.all([ask("config", "--global", "--includes", "--type=path", "--get", "core.excludesFile"), ask("rev-parse", "--git-path", "info/exclude")]);
+  const all = own ?? path.join(process.env.XDG_CONFIG_HOME?.trim() || path.join(os.homedir(), ".config"), "git", "ignore");
+  return ignore()
+    .add(readPatterns(all, statSync) ?? "")
+    .add((inGit === null ? null : readPatterns(path.resolve(root, inGit))) ?? "");
 }
 
 export const fileConnector: Connector = {

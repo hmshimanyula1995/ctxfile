@@ -55,10 +55,10 @@ export class SnapshotCache {
     if (size("freelist_count") * size("page_size") > MUCH_ROOM) this.compact();
   }
 
-  /** Deletes the snapshots of a project, or of all, so that nothing of them stays in the file. */
+  /** Deletes the snapshots of a project, or of all, so that nothing of them stays in the file. Those of a folder around it can hold its chats too. */
   forget(root?: string): void {
     if (root === undefined) this.db.prepare("DELETE FROM snapshots").run();
-    else this.db.prepare("DELETE FROM snapshots WHERE root = ?").run(root);
+    else this.db.prepare("DELETE FROM snapshots WHERE root = ? OR substr(?, 1, length(root) + 1) = root || ?").run(root, root, path.sep);
     this.compact();
   }
 

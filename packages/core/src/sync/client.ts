@@ -50,6 +50,14 @@ export class RecordTooLargeError extends Error {
   }
 }
 
+/** Thrown by RelayStore.put when the vault has no room for a record. A smaller one, or a deletion, can still go. */
+export class VaultFullError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "VaultFullError";
+  }
+}
+
 /** Thrown by RelayStore.put when the relay takes no more for now. Waiting is left
     to the caller, as what it wanted to send may be private by then. */
 export class RelayBusyError extends Error {
@@ -138,6 +146,8 @@ export interface SyncResult {
   unreadable?: number;
   /** Set when records stay here because the relay finds them too large. */
   tooLarge?: number;
+  /** Set when records stay here because the vault is full. */
+  noRoom?: number;
 }
 
 /** How often one push starts over because other devices keep changing the
@@ -149,6 +159,7 @@ export const WAITS = 6;
 export class SyncClient {
   private unreadable = 0;
   private tooLarge = 0;
+  private noRoom = 0;
 
   constructor(
     private readonly local: LocalBlobSource,
@@ -181,6 +192,9 @@ export class SyncClient {
       const before = done.pushed + done.conflicts;
       try {
         await this.pushOnce(done);
+        const { noRoom } = this;
+        // A deletion that went out after them can have made room.
+        if (noRoom > 0 && done.pushed + done.conflicts > before) await this.pushOnce(done);
         return done;
       } catch (error) {
         if (!(error instanceof RelayBusyError)) throw error;
@@ -192,7 +206,7 @@ export class SyncClient {
   }
 
   private async pushOnce(done: { pushed: number; conflicts: number }): Promise<void> {
-    this.tooLarge = 0;
+    this.tooLarge = this.noRoom = 0;
     const remote = new Map((await this.relay.list()).map((m) => [m.id, m]));
     // The merged records go first. They decide about the others: whether a
     // thread is private, whether it still takes tasks.
@@ -201,13 +215,13 @@ export class SyncClient {
       withheld !== true && (onlyWith === undefined || (remote.get(await deriveBlobId(this.key, onlyWith))?.version ?? Infinity) < onlyOver);
     for (const [id, entry] of await this.localEntries()) {
       if (!entry.merges || !(await mayLeave(entry))) continue;
-      const isStored = await this.unlessTooLarge(() => this.pushMerged(id, entry, remote.get(id)?.version ?? null, agreed.get(id)));
+      const isStored = await this.unlessRefused(() => this.pushMerged(id, entry, remote.get(id)?.version ?? null, agreed.get(id)));
       if (isStored) done.pushed += 1;
     }
     for (const [id, entry] of await this.localEntries()) {
       if (entry.merges || !(await mayLeave(entry))) continue;
       const theirs = remote.get(id)?.version ?? null;
-      const outcome = await this.unlessTooLarge(() =>
+      const outcome = await this.unlessRefused(() =>
         entry.baseVersion !== undefined ? this.pushArbitrated(id, entry, theirs) : this.pushNewer(id, entry, theirs)
       );
       if (outcome === "stored") done.pushed += 1;
@@ -215,13 +229,14 @@ export class SyncClient {
     }
   }
 
-  /** One record that is too large doesn't keep the others here. */
-  private async unlessTooLarge<T>(push: () => Promise<T>): Promise<T | null> {
+  /** One record that the relay has no place for doesn't keep the others here. */
+  private async unlessRefused<T>(push: () => Promise<T>): Promise<T | null> {
     try {
       return await push();
     } catch (error) {
-      if (!(error instanceof RecordTooLargeError)) throw error;
-      this.tooLarge += 1;
+      if (error instanceof RecordTooLargeError) this.tooLarge += 1;
+      else if (error instanceof VaultFullError) this.noRoom += 1;
+      else throw error;
       return null;
     }
   }
@@ -350,13 +365,13 @@ export class SyncClient {
 
   /** Pull first (so local state has seen the freshest remote), then push. */
   async sync(): Promise<SyncResult> {
-    this.unreadable = this.tooLarge = 0;
+    this.unreadable = this.tooLarge = this.noRoom = 0;
     const applied = await this.pull();
     const result = await this.push();
     // A source that tallies replaced local changes counts both kinds: found on
     // pull, and found by a refused push (whose remote apply it also saw).
     const conflicts = this.local.takeConflicts ? this.local.takeConflicts() : result.conflicts;
-    const { unreadable, tooLarge } = this;
-    return { pushed: result.pushed, applied, conflicts, ...(unreadable > 0 ? { unreadable } : {}), ...(tooLarge > 0 ? { tooLarge } : {}) };
+    const { unreadable, tooLarge, noRoom } = this;
+    return { pushed: result.pushed, applied, conflicts, ...(unreadable > 0 ? { unreadable } : {}), ...(tooLarge > 0 ? { tooLarge } : {}), ...(noRoom > 0 ? { noRoom } : {}) };
   }
 }

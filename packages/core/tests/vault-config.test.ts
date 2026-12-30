@@ -88,7 +88,7 @@ describe("what is kept of a vault that is not finished", () => {
     if (!there) throw new TypeError("fetch failed");
     return Response.json({ vault_id: "v1", token: "ctx_token-of-this-device" });
   };
-  const create = (there: boolean, more: { relayUrl?: string; invite?: string } = {}) =>
+  const create = (there: boolean, more: { relayUrl?: string; invite?: string; fetchImpl?: typeof fetch } = {}) =>
     createVault({
       relayUrl: "https://relay.example", name: "Home", mode: "strict", passphrase: PASSPHRASE, invite: INVITE,
       kdf: { opsLimit: 1, memLimit: 8192 }, configPath: file, fetchImpl: relay(there), ...more,
@@ -109,6 +109,17 @@ describe("what is kept of a vault that is not finished", () => {
     rmSync(file);
     await create(true);
     expect(bodies[2]!.request_id).not.toBe(bodies[0]!.request_id);
+  });
+
+  it("loses no token when another vault is set up at the same time", async () => {
+    const other = { ...config("ctx_token-of-the-other"), vaultId: "v2" };
+    const meanwhile: typeof fetch = async (input, init) => {
+      saveVaultConfig(other, file);
+      return relay(true)(input, init);
+    };
+    await expect(create(true, { fetchImpl: meanwhile, invite: undefined })).rejects.toThrow(/set up on this computer in the meantime.*vault\.json\.v1/);
+    expect(loadVaultConfig(file)).toEqual(other);
+    expect(loadVaultConfig(`${file}.v1`)).toMatchObject({ vaultId: "v1", token: "ctx_token-of-this-device" });
   });
 
   it("counts only for the relay it was meant for", async () => {

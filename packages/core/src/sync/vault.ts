@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { SyncClient } from "./client.js";
@@ -98,6 +98,23 @@ function assertNotAnother(configPath: string, vaultId?: string): void {
     `this computer already has ${known ? `the vault "${singleLine(known.name)}" at ${singleLine(known.relayUrl)}` : "a vault"}, and only ${configPath} holds its token. ` +
       "Move that file to a safe place first, then run this again. Moved back, it opens the old vault"
   );
+}
+
+/** Keeps a vault that is new to this computer. Another command can have set one up since it was looked for: then neither token is lost. */
+function saveNewVault(config: VaultConfig, configPath = DEFAULT_VAULT_CONFIG_PATH): void {
+  if (existsSync(configPath) && loadVaultConfig(configPath)?.vaultId === config.vaultId) return saveVaultConfig(config, configPath);
+  mkdirSync(path.dirname(configPath), { recursive: true });
+  const kept = `${configPath}.${config.vaultId.replace(/[^\w-]/g, "")}`;
+  writePrivately(kept, config);
+  try {
+    // Unlike a move, this never replaces what is there.
+    linkSync(kept, configPath);
+  } catch (error) {
+    if (existsSync(configPath)) throw new UserError(`another vault was set up on this computer in the meantime, so the token of this one is in ${kept}`);
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw error;
+    return renameSync(kept, configPath); // A disk without second names for files.
+  }
+  rmSync(kept, { force: true });
 }
 
 /** Whether what is sent there can be read on the way: plain http to another computer. */
@@ -257,7 +274,7 @@ async function requestVault(options: CreateVaultOptions, requestId?: string): Pr
     mode: options.mode,
     token: created.token,
   };
-  saveVaultConfig(config, options.configPath);
+  saveNewVault(config, options.configPath);
   return { config, recoveryCode };
 }
 
@@ -284,7 +301,7 @@ export async function joinVault(options: JoinVaultOptions): Promise<VaultConfig>
     mode: meta.mode,
     token: options.token,
   };
-  saveVaultConfig(config, options.configPath);
+  saveNewVault(config, options.configPath);
   return config;
 }
 

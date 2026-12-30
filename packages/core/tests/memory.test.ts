@@ -717,6 +717,17 @@ describe("the lists in the terminal", () => {
       });
       await runMemory(["approve", "--all", "--root", dir], { confirm });
       expect(active()).toEqual(["Use tabs.", "Never push."]);
+      // Nor one that was turned down meanwhile, for example in the dashboard.
+      const [planted] = store.memory.list(root, { scope: "project", status: "pending" });
+      confirm.mockImplementation(() => {
+        expect(store.memory.reject(root, planted!.id)).toBe(true);
+        return Promise.resolve(true);
+      });
+      said.mockClear();
+      await runMemory(["approve", String(planted!.id), "--root", dir], { confirm });
+      expect(active()).toEqual(["Use tabs.", "Never push."]);
+      expect(said.mock.calls.join("\n")).toMatch(/not approved, because it changed while you were asked/);
+      expect(said.mock.calls.join("\n")).not.toContain("approved memory");
       confirm.mockClear();
       await runMemory(["approve", "9999", "--root", dir], { confirm });
       expect(confirm).not.toHaveBeenCalled();

@@ -249,14 +249,15 @@ export class MemoryStore {
   }
 
   /** Approves one pending memory visible from this root. */
-  approve(root: string, id: number, now = Date.now()): boolean {
+  /** With `seen`, only as it was at that time: the words can change while the user is asked. */
+  approve(root: string, id: number, now = Date.now(), seen?: Pick<MemoryRecord, "updatedAt">): boolean {
     return (
       this.db
         .prepare(
           `UPDATE memories SET status = 'active', decided_at = MAX(decided_at + 1, ?), updated_at = MAX(updated_at + 1, ?)
-           WHERE id = ? AND root IN (?, ?) AND deleted = 0 AND status = 'pending'`
+           WHERE id = ? AND root IN (?, ?) AND deleted = 0 AND status = 'pending' AND updated_at = COALESCE(?, updated_at)`
         )
-        .run(now, now, id, GLOBAL_MEMORY_ROOT, root).changes > 0
+        .run(now, now, id, GLOBAL_MEMORY_ROOT, root, seen ? Date.parse(seen.updatedAt) : null).changes > 0
     );
   }
 

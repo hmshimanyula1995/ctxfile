@@ -67,8 +67,8 @@ export interface AuditRow {
 }
 
 /** What an app may do with a vault, a chat app for example. Tokens minted
-    before tasks existed hold only the first two; the relay treats read:context
-    and write:sessions as implying the task scopes. */
+    before tasks existed hold only the first two; for a device's token the relay
+    takes the task scopes as given. */
 export const APP_SCOPES = ["read:context", "write:sessions", "read:tasks", "write:tasks"] as const;
 /** The right to the vault itself: its key wraps, stored records, grants, push
     targets and end. Only the user's own devices have it. */
@@ -120,6 +120,8 @@ const USED_TABLES = ["blobs", "guest_saves", "federation_grants", "federation_im
 
 export class RelayDb {
   readonly db: Database.Database;
+  /** Vaults whose size is known. */
+  private readonly counted = new Set<string>();
 
   /** `maxVaultBytes` is how much one vault may store; 0 means any amount. */
   constructor(
@@ -237,6 +239,8 @@ export class RelayDb {
       its vault. Those may be on somebody's devices, so they go on as they were. */
   private upgrade(): void {
     if ((this.db.pragma("user_version", { simple: true }) as number) >= FORMAT) return;
+    const columns = this.db.pragma("table_info(vaults)") as { name: string }[];
+    if (!columns.some(({ name }) => name === "stored_bytes")) this.db.exec("ALTER TABLE vaults ADD COLUMN stored_bytes INTEGER NOT NULL DEFAULT 0");
     for (const { id, scopes } of this.db.prepare("SELECT id, scopes FROM tokens WHERE kind = 'vault'").all() as Pick<TokenRow, "id" | "scopes">[]) {
       const held = JSON.parse(scopes) as string[];
       if (!["read:context", "write:sessions"].every((scope) => held.includes(scope))) continue;
@@ -265,6 +269,7 @@ export class RelayDb {
       if (this.hasTable(table)) this.db.prepare(`DELETE FROM ${table} WHERE vault_id = ?`).run(vaultId);
     }
     this.db.prepare("DELETE FROM vaults WHERE id = ?").run(vaultId);
+    this.audit({ vaultId, actor, action: "vault.delete" });
     // Threads, and tokens that people named. A grant is an actor under the name of its thread.
     this.db
       .prepare(
@@ -273,7 +278,6 @@ export class RelayDb {
          WHERE vault_id = ?`
       )
       .run(vaultId);
-    this.audit({ vaultId, actor, action: "vault.delete" });
     return true;
   }
 
@@ -458,13 +462,14 @@ export class RelayDb {
       means plain last-write-wins. Runs as one transaction, so two writers
       racing on the same blob cannot both pass the check. */
   putBlobIf(vaultId: string, id: string, meta: SyncBlobMeta, data: Uint8Array, expected?: number | null): BlobPutResult {
+    this.count(vaultId);
     return this.db.transaction((): BlobPutResult => {
-      const existing = this.db.prepare("SELECT version FROM blobs WHERE vault_id = ? AND id = ?").get(vaultId, id) as
-        | { version: number }
+      const existing = this.db.prepare("SELECT version, LENGTH(data) AS size FROM blobs WHERE vault_id = ? AND id = ?").get(vaultId, id) as
+        | { version: number; size: number }
         | undefined;
       if (expected !== undefined && (existing?.version ?? null) !== expected) return "conflict";
       if (existing && existing.version >= meta.version) return "stale";
-      this.assertRoom(vaultId, id, data.length);
+      this.takeRoom(vaultId, existing ? data.length - existing.size : data.length + RECORD_BYTES);
       this.db
         .prepare(
           `INSERT INTO blobs (vault_id, id, version, deleted, data, updated_at) VALUES (?, ?, ?, ?, ?, ?)
@@ -476,17 +481,26 @@ export class RelayDb {
     }).immediate();
   }
 
+  /** Counts a vault once in each process; from then on the count is kept up. On its own, or a write that fails would take it back. */
+  private count(vaultId: string): void {
+    if (this.maxVaultBytes === 0 || this.counted.has(vaultId) || this.db.inTransaction) return;
+    this.db
+      .prepare("UPDATE vaults SET stored_bytes = (SELECT COALESCE(SUM(LENGTH(data) + ?), 0) FROM blobs WHERE vault_id = vaults.id) WHERE id = ?")
+      .run(RECORD_BYTES, vaultId);
+    this.counted.add(vaultId);
+  }
+
   /** One vault must not fill the disk for all others. What makes it smaller always goes through. */
-  private assertRoom(vaultId: string, id: string, bytes: number): void {
+  private takeRoom(vaultId: string, more: number): void {
     if (this.maxVaultBytes === 0) return;
-    const { size } = this.db.prepare("SELECT LENGTH(data) AS size FROM blobs WHERE vault_id = ? AND id = ?").get(vaultId, id) as { size: number } | undefined ?? { size: -RECORD_BYTES };
-    if (bytes <= size) return;
-    const { total } = this.db.prepare("SELECT COALESCE(SUM(LENGTH(data) + ?), 0) AS total FROM blobs WHERE vault_id = ?").get(RECORD_BYTES, vaultId) as { total: number };
-    if (total + bytes - size > this.maxVaultBytes) throw new VaultFull(this.maxVaultBytes);
+    const { total } = (this.db.prepare("SELECT stored_bytes AS total FROM vaults WHERE id = ?").get(vaultId) as { total: number } | undefined) ?? { total: 0 };
+    if (more > 0 && total + more > this.maxVaultBytes) throw new VaultFull(this.maxVaultBytes);
+    this.db.prepare("UPDATE vaults SET stored_bytes = stored_bytes + ? WHERE id = ?").run(more, vaultId);
   }
 
   /** Stores what a handoff grant saved, and remembers that it was this one. */
   putGuestSave(vaultId: string, meta: SyncBlobMeta, data: Uint8Array, expected: number | null, tokenId: string): BlobPutResult {
+    this.count(vaultId);
     return this.db.transaction((): BlobPutResult => {
       const result = this.putBlobIf(vaultId, meta.id, meta, data, expected);
       if (result === "stored") {
@@ -508,6 +522,7 @@ export class RelayDb {
   /** Stores a record that came from another hub and remembers which vault there
       it came from. While the blob keeps this version, nobody here changed it. */
   putImportedBlob(vaultId: string, meta: SyncBlobMeta, data: Uint8Array, expected: number | null, source: string): BlobPutResult {
+    this.count(vaultId);
     return this.db.transaction((): BlobPutResult => {
       const result = this.putBlobIf(vaultId, meta.id, meta, data, expected);
       if (result === "stored") {
