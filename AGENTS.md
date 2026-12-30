@@ -27,6 +27,24 @@ Everything is free and Apache-2.0. There is no paid tier, license check or priva
 
 See `CONTRIBUTING.md` for the contributor workflow.
 
+## Code Review Rules
+
+Codex reads these when it reviews a pull request. Formatting, types and tests are up to CI.
+
+### What leaves the computer or gets stored
+
+- Flag content from files, chats, Notion or a provider that is stored, sent or logged before `redactContent()`, and any way to a denied path or through a symlink out of the root.
+- Flag a network call that happens without a setting the user made or a click for exactly that.
+
+### Programs and permissions
+
+- Flag text that others can write (project files, chats, tasks, pull requests) when it reaches a shell, an argument list or a client's settings. Safe path: standard input, a private file, or a value checked against a strict pattern.
+- Flag a way for an agent to take a step that is the user's: approvals, `ctxfile sessions on`, `ctxfile allow`. Nothing may bypass the permissions of a client that ctxfile starts, or handle a provider's sign-in.
+
+### The user's files
+
+- Flag code that overwrites or removes a file of the user without checking that it is still the one ctxfile knows. Safe path: leave it alone and name it.
+
 ## Commands (run from repo root)
 
 - `npm run build` / `npm test` / `npm run typecheck` / `npm run lint` — all workspaces
