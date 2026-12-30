@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
@@ -132,6 +132,26 @@ describe("fileConnector", () => {
       expect(await read()).toContain("README.md");
     } finally {
       rmSync(other, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("leaves no git behind that still runs in the folder", async () => {
+    const bin = mkdtempSync(path.join(os.tmpdir(), "cb-files-bin-"));
+    const log = path.join(bin, "log");
+    const git = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    writeFileSync(path.join(bin, "git"), `#!/bin/sh\necho begins >> "${log}"\n"${git}" "$@"\ncode=$?\ncase "$*" in *--show-toplevel*) ;; *) sleep 0.1;; esac\necho ends >> "${log}"\nexit $code\n`, { mode: 0o755 });
+    vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env.PATH}`);
+    try {
+      for (const isRepository of [false, true]) {
+        if (isRepository) execFileSync(git, ["init", "-q"], { cwd: dir });
+        await snapshot();
+        const lines = readFileSync(log, "utf8").trim().split("\n");
+        expect(lines.length).toBeGreaterThan(2);
+        expect(lines.filter((line) => line === "ends")).toHaveLength(lines.length / 2);
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(bin, { recursive: true, force: true });
     }
   });
 

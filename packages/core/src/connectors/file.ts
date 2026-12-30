@@ -143,13 +143,16 @@ function readPatterns(file: string, look: typeof lstatSync = lstatSync): string 
 /** The repository a project is or lies in, as far as it counts: one that names this folder as its own. */
 async function repositoryOf(root: string): Promise<{ way: string; exclude: Ignore } | null> {
   try {
+    // One after the other: Windows keeps the folder locked for as long as one still runs in it, also when the other has failed.
     const ask = async (git: RunGit, ...question: string[]): Promise<string> => (await git(["rev-parse", ...question])).replace(/\r?\n$/, "");
     const here = await closedGit(gitIn(root));
-    const [top, way] = await Promise.all([ask(here, "--show-toplevel"), ask(here, "--show-prefix")]);
+    const top = await ask(here, "--show-toplevel");
+    const way = await ask(here, "--show-prefix");
     if (!isWithin(realPath(root), realPath(top))) return null;
     const git = await closedGit(gitIn(top));
     if (!(await isOwnRepository(git, top))) return null;
-    const [file, shared] = (await Promise.all([ask(git, "--git-path", "info/exclude"), ask(git, "--git-common-dir")])).map((answer) => path.resolve(top, answer)) as [string, string];
+    const file = path.resolve(top, await ask(git, "--git-path", "info/exclude"));
+    const shared = path.resolve(top, await ask(git, "--git-common-dir"));
     // The file may be no link, and neither may the folder it is in.
     return { way, exclude: ignore().add((isWithin(realPath(file), realPath(shared)) ? readPatterns(file) : null) ?? "") };
   } catch {
