@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import path from "node:path";
+import { findProgram, safeEnvironment } from "./programs.js";
 
 /**
  * Reading a project's git without running anything of the project. A folder
@@ -53,10 +54,14 @@ export async function closedGit(run: RunGit, { userFilters = false }: ClosedGitO
 
 /** Git in this folder. It starts elsewhere, because Windows would also look
     for the program itself in the folder it starts in. */
-export function gitIn(root: string, extra: NodeJS.ProcessEnv = {}): RunGit {
+export function gitIn(root: string, { extra = {}, project = root }: { extra?: NodeJS.ProcessEnv; project?: string } = {}): RunGit {
+  // npm puts the project's own programs on the PATH, and one of them can be called "git".
+  const { file } = findProgram(["git"], project);
+  const env = { ...safeEnvironment(project), ...CLOSED_GIT_ENV, ...extra };
   return (args) =>
     new Promise((resolve, reject) => {
-      const options = { cwd: path.dirname(process.execPath), env: { ...process.env, ...CLOSED_GIT_ENV, ...extra }, maxBuffer: 64 * 1024 * 1024, windowsHide: true };
-      execFile("git", ["-C", root, ...args], options, (error, stdout) => (error ? reject(error) : resolve(stdout)));
+      if (file === null) return reject(new Error("git isn't installed on this computer"));
+      const options = { cwd: path.dirname(process.execPath), env, maxBuffer: 64 * 1024 * 1024, windowsHide: true };
+      execFile(file, ["-C", root, ...args], options, (error, stdout) => (error ? reject(error) : resolve(stdout)));
     });
 }

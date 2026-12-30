@@ -18,8 +18,8 @@ interface SetupOptions {
 }
 
 /** The whole script or nothing: a connection that breaks off must not leave half of one to run. */
-async function fetchInstaller(url: string, hosts: string[], request: FetchLike): Promise<{ shell: string; script: string } | undefined> {
-  const signal = AbortSignal.timeout(30_000);
+async function fetchInstaller(url: string, hosts: string[], request: FetchLike, stop?: AbortSignal): Promise<{ shell: string; script: string } | undefined> {
+  const signal = AbortSignal.any([AbortSignal.timeout(30_000), ...(stop ? [stop] : [])]);
   let response: Response | undefined;
   let next: string | null = url;
   // A redirect may lead to the company's download server, and nobody else is even asked.
@@ -47,7 +47,7 @@ export async function install({ agent, home = homedir(), signal, request }: Setu
   if (locate(agent, home)) return {};
   const folder = mkdtempSync(join(tmpdir(), "ctxfile-install-"));
   try {
-    const found = await fetchInstaller(installer.url, installer.hosts, request);
+    const found = await fetchInstaller(installer.url, installer.hosts, request, signal);
     if (!found) return { error: "install" };
     const file = join(folder, "install.sh");
     writeFileSync(file, found.script, { mode: 0o600 });

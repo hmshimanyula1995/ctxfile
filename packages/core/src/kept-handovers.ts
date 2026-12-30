@@ -9,11 +9,17 @@ import { SESSION_SOURCES } from "./permissions.js";
  * again, the next agent still learns how it all began. Only this user can read it.
  */
 
-const part = z.object({ tool: z.enum(SESSION_SOURCES), session: z.string(), chat: z.string() });
+const part = z.object({
+  tool: z.enum(SESSION_SOURCES),
+  session: z.string(),
+  /** The project it is about. Its private threads and permissions are kept there, wherever the work goes on. */
+  root: z.string(),
+  title: z.string(),
+  chat: z.string(),
+});
 const kept = z.object({
   /** The project, and the agent's own folder if it got one. It is given on nowhere else. */
   roots: z.array(z.string()).min(1),
-  title: z.string(),
   /** What the user asked the agent to do with it. */
   request: z.string(),
   /** The chats, oldest first. Each says where it comes from, so that none is given on without leave. */

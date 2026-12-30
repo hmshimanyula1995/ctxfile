@@ -24,7 +24,7 @@ export interface Worktree {
 }
 
 /** Git here, without the project's hooks and programs, which would run before the user sees any of it. */
-const quietGit = (folder: string, env?: NodeJS.ProcessEnv): Promise<RunGit> => closedGit(gitIn(folder, env), { userFilters: true });
+const quietGit = (folder: string, project: string, extra?: NodeJS.ProcessEnv): Promise<RunGit> => closedGit(gitIn(folder, { project, extra }), { userFilters: true });
 
 async function works(git: RunGit, ...args: string[]): Promise<boolean> {
   try {
@@ -43,13 +43,13 @@ const names = (listed: string): string[] => listed.split("\0").filter(Boolean);
  * staged stays as it is.
  */
 async function treeOfChanges(top: string, changed: string[]): Promise<string> {
-  const git = await quietGit(top);
+  const git = await quietGit(top, top);
   const index = path.resolve(top, (await git(["rev-parse", "--git-path", "index"])).trim());
   const temporary = mkdtempSync(path.join(os.tmpdir(), "ctxfile-index-"));
   try {
     const copy = path.join(temporary, "index");
     if (existsSync(index)) copyFileSync(index, copy);
-    const aside = await quietGit(top, { GIT_INDEX_FILE: copy });
+    const aside = await quietGit(top, top, { GIT_INDEX_FILE: copy });
     const denied = changed.filter(isDeniedPath);
     await aside(["add", "--update", "--", ":/", ...denied.map((file) => `:(top,exclude,literal)${file}`)]);
     // One that was staged is in the copy already.
@@ -60,9 +60,9 @@ async function treeOfChanges(top: string, changed: string[]): Promise<string> {
   }
 }
 
-async function copyChanges(tree: string, folder: string): Promise<boolean> {
+async function copyChanges(tree: string, folder: string, top: string): Promise<boolean> {
   try {
-    const git = await quietGit(folder);
+    const git = await quietGit(folder, top);
     await git(["restore", `--source=${tree}`, "--worktree", "--", ":/"]);
     // A new file would otherwise be one that git doesn't know.
     const added = names(await git(["diff", "--name-only", "--diff-filter=A", "--no-renames", "-z", "HEAD", tree]));
@@ -77,7 +77,7 @@ export async function createWorktree(root: string, agent: string): Promise<Workt
   const here = gitIn(root);
   if (!(await works(here, "rev-parse", "--verify", "HEAD"))) throw new Error("--worktree needs a git project with at least one commit");
   const top = realPath((await here(["rev-parse", "--show-toplevel"])).replace(/\r?\n$/, ""));
-  const git = await quietGit(top);
+  const git = await quietGit(top, top);
   const within = path.relative(top, realPath(root)).split(path.sep).join("/");
   // Opening the whole repository instead would show the agent more than the user chose.
   if (within !== "" && !(await works(git, "cat-file", "-e", `HEAD:${within}`))) {
@@ -92,7 +92,9 @@ export async function createWorktree(root: string, agent: string): Promise<Workt
   const withheld = changed.filter(isDeniedPath).length;
   const untracked = names(await git(["ls-files", "--others", "--exclude-standard", "-z"])).length;
   const tree = changed.length > withheld ? await treeOfChanges(top, changed) : null;
-  await git(["worktree", "add", "--quiet", "-b", branch, folder, "HEAD"]);
-  const changes = tree === null ? "none" : (await copyChanges(tree, folder)) ? "copied" : "failed";
+  // The files come in a second step: settings can apply to this branch only, so git is asked again what it would start.
+  await git(["worktree", "add", "--quiet", "--no-checkout", "-b", branch, folder, "HEAD"]);
+  await (await quietGit(folder, top))(["reset", "--quiet", "--hard", "HEAD"]);
+  const changes = tree === null ? "none" : (await copyChanges(tree, folder, top)) ? "copied" : "failed";
   return { cwd: path.join(folder, within), folder, branch, changes, untracked, withheld };
 }

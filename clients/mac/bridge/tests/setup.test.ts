@@ -90,6 +90,15 @@ describe("installing a client", () => {
     expect(asked.every((url) => ["chatgpt.com", "releases.openai.com"].includes(new URL(url).host))).toBe(true);
   });
 
+  it("stops a download when the user stops it", async () => {
+    const stop = new AbortController();
+    const request: DesktopServices["request"] = (_, init) =>
+      new Promise((_resolve, reject) => init?.signal?.addEventListener("abort", () => reject(new Error("stopped"))));
+    const work = perform({ action: "install", agent: "chatgpt" }, { clientHome: home, request, signal: stop.signal });
+    stop.abort();
+    expect(await work).toEqual({ error: "install" });
+  });
+
   it("follows a redirect within the same server", async () => {
     const { services, asked } = serving(installs, { way: ["/codex/v2/install.sh"] });
     expect(await perform({ action: "install", agent: "chatgpt" }, services)).toEqual({});

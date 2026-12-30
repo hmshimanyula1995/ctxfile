@@ -1,5 +1,5 @@
 import os from "node:os";
-import { AGENT_NAMES, AGENT_PROGRAMS, openAgent } from "./agent-programs.js";
+import { AGENT_NAMES, AGENT_PROGRAMS, locateAgent, openAgent } from "./agent-programs.js";
 import { confirmOnTerminal } from "./cli-tasks.js";
 import { loadConfig } from "./config.js";
 import { chatTitle, HANDOVER_TOKENS, messages, renderHandover, TOOL_NAMES } from "./handover.js";
@@ -118,6 +118,8 @@ export async function runSwitch(argv: string[], deps: SwitchDeps = {}): Promise<
     return 0;
   }
 
+  // Better now than after a folder and a branch were made for an agent that can't start.
+  if (program && !deps.launch) locateAgent(program.bin, config.root);
   const worktree = args.worktree && args.to ? await createWorktree(config.root, args.to) : null;
   const request = redactContent(args.request).text || DEFAULT_REQUEST;
   const text = [
@@ -138,13 +140,16 @@ export async function runSwitch(argv: string[], deps: SwitchDeps = {}): Promise<
     homedir,
     {
       roots: [config.root, ...(worktree ? [worktree.cwd] : [])],
-      title: chatTitle(handoff),
       request,
-      parts: [...handoff.before, { tool: handoff.tool, session: handoff.sessionId, chat: handoff.digest }],
+      parts: [...handoff.before, { tool: handoff.tool, session: handoff.sessionId, root: config.root, title: chatTitle(handoff), chat: handoff.digest }],
     },
     text
   );
-  const code = await launch(program.bin, program.open(prompt, folder), worktree?.cwd ?? config.root, { root: config.root });
+  const started = launch(program.bin, program.open(prompt, folder), worktree?.cwd ?? config.root, { root: config.root });
+  const code = await started.catch((error: unknown) => {
+    if (worktree) out(`ctxfile: the folder that was made for it stays: ${worktree.folder}. Remove it with: git worktree remove "${worktree.folder}"`);
+    throw error;
+  });
   if (worktree) {
     out(
       `ctxfile: ${TOOL_NAMES[args.to]}'s work is on branch ${worktree.branch}. In ${config.root}:\n` +

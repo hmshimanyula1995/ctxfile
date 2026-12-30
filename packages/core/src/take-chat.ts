@@ -16,15 +16,23 @@ export function toTool(name: string): SessionSource {
 }
 
 /** The sessions of this project's private threads. Fails when that can't be told, so that none is given out by mistake. */
-function privateSessions(config: ResolvedConfig): Set<string> {
+function privateSessions(config: ResolvedConfig): (root: string) => ReadonlySet<string> {
   const file = path.join(config.cacheDir, "ingest.db");
-  if (!existsSync(file)) return new Set();
-  const store = new IngestStore(file);
-  try {
-    return new Set(store.privateSessionIds(config.root));
-  } finally {
-    store.close();
-  }
+  const known = new Map<string, ReadonlySet<string>>();
+  return (root) => {
+    let ids = known.get(root);
+    if (!ids && existsSync(file)) {
+      const store = new IngestStore(file);
+      try {
+        ids = new Set(store.privateSessionIds(root));
+      } finally {
+        store.close();
+      }
+    }
+    ids ??= new Set();
+    known.set(root, ids);
+    return ids;
+  };
 }
 
 export interface TakeChat {
@@ -46,14 +54,14 @@ export async function takeChat(config: ResolvedConfig, { homedir, from, except, 
   const allowed = others.filter((tool) => on.includes(tool));
   let tools: readonly SessionSource[] = from ? [from] : allowed;
   // A chat can hold others that it took over. Each needs the user's leave too: for good, or with the answer below.
-  let earlier: readonly SessionSource[] = on;
+  let earlier = (tool: SessionSource, root: string): boolean => sessionSources(root, homedir).includes(tool);
   if (from ? !on.includes(from) : allowed.length === 0) {
     // Running the command is not yet a yes to reading: an agent can run commands too.
     if (!interactive) throw new Error(`you haven't let ctxfile read your chats in other tools. Allow it in your own terminal with: ctxfile sessions on${from ? ` ${from}` : ""}`);
     tools = from ? [from] : others;
     const where = from ? TOOL_NAMES[from] : "your other AI tools";
     if (!(await confirm(`Read your newest chat about ${config.root} in ${where}, with what it took over from other tools, and ${purpose}? Only this once; 'ctxfile sessions on' allows it for good.`))) return null;
-    earlier = SESSION_SOURCES;
+    earlier = () => true;
   }
   const handoff = await newestHandoff(config, tools, { maxTokens: tokens, hidden: privateSessions(config), earlier, homedir });
   if (!handoff) {

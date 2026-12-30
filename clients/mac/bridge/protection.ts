@@ -162,13 +162,17 @@ export function boundary(root: string, home: string, client?: string, own = fals
   const elsewhere = `(require-all (subpath ${quoted(real(home))}) (require-not (regex #"^${literal(real(home))}/([.][^/]+|Library)/")))`;
   const others = Object.entries(signIns).flatMap(([name, file]) => (name === client ? [] : [join(real(home), file)]));
   const personal = [...secretFolders.map((folder) => join(real(home), folder)), ...others, ...linkedFolders(home)];
-  // The copies for undo hold what is in projects, and nothing but ctxfile reads them.
-  const closed = [...(own ? [join(real(home), ".ctxfile/undo")] : personal), ...places(root)];
+  // The user's own ctxfile server needs its folder. What signs in the user's name, opens their vault or holds copies
+  // for undo is closed even so, and what they allowed can't be changed.
+  const ctxfile = real(join(real(home), ".ctxfile"));
+  const mine = ["undo", "approval-key.json", "vault.json"].map((name) => join(ctxfile, name));
+  const closed = [...(own ? mine : personal), ...places(root)];
   const folders = closed.map((path) => "(subpath " + quoted(path) + ")").join(" ");
   return [
     "(version 1)",
     "(allow default)",
     `(deny file-read-data file-write* (require-all (require-any ${own ? around : around + " " + elsewhere}) (require-any ${names})))`,
     `(deny file-read-data file-write* ${folders})`,
+    ...(own ? [`(deny file-write* (subpath ${quoted(join(ctxfile, "permissions.json"))}))`] : []),
   ].join("\n");
 }

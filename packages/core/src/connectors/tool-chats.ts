@@ -56,6 +56,9 @@ export function toolChatsIn(base: string, env: NodeJS.ProcessEnv = process.env):
   };
 }
 
+/** Such places as patterns, for programs that take a list of files to keep closed. */
+export const CHAT_GLOBS = [".aider.*", "rollout-*.jsonl", ...Object.entries(CHATS).flatMap(([folder, names]) => names.map((name) => `${folder}/${name}/**`))];
+
 /** Whether a text is Aider's history, which the user can have it keep under any name. */
 export function isAiderHistory(text: string): boolean {
   return /^\s*# aider chat started at \d/.test(text);

@@ -152,7 +152,8 @@ else { require("node:fs").writeFileSync(process.env.HOME + "/seen", args.join("\
 
 it("closes the project's secrets in full mode too, and leaves the user's own servers their files", () => {
   const rules = boundary(root, home, "claude", true);
-  expect(rules).toContain(join(home, ".ctxfile/undo"));
+  for (const name of ["undo", "approval-key.json", "vault.json"]) expect(rules).toContain('(subpath "' + join(home, ".ctxfile", name) + '")');
+  expect(rules).toContain('(deny file-write* (subpath "' + join(home, ".ctxfile/permissions.json") + '"))');
   expect(rules).toContain('(subpath "' + root + '")');
   expect(rules).not.toContain('"' + join(home, ".ssh") + '"');
   expect(boundary(root, home, "claude")).toContain('"' + join(home, ".ssh") + '"');
@@ -163,6 +164,8 @@ it.skipIf(process.platform !== "darwin")("refuses a program in full mode what is
   for (const name of [".env", "vault.json", "approval-key.json", "server.pem"]) writeFileSync(join(root, name), "hunter2");
   writeFileSync(join(home, "outside.txt"), "hunter2");
   symlinkSync(join(home, "outside.txt"), join(root, ".env.local"));
+  mkdirSync(join(home, ".ctxfile"));
+  for (const name of ["approval-key.json", "permissions.json"]) writeFileSync(join(home, ".ctxfile", name), "hunter2");
   writeFileSync(
     join(home, ".local/bin/claude"),
     `#!${process.execPath}
@@ -170,12 +173,15 @@ const fs = require("node:fs");
 if (process.argv.includes("status")) console.log(JSON.stringify({ loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty" }));
 else {
   const open = (name) => { try { return fs.readFileSync(name, "utf8") === "" ? "empty" : "open"; } catch { return "closed"; } };
-  console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: ["cart.ts", ".env", "vault.json", "approval-key.json", "server.pem", ".env.local"].map(open).join(" ") }));
+  const own = process.env.HOME + "/.ctxfile/";
+  const write = (name) => { try { fs.appendFileSync(name, "x"); return "written"; } catch { return "refused"; } };
+  const names = ["cart.ts", ".env", "vault.json", "approval-key.json", "server.pem", ".env.local", own + "approval-key.json", own + "permissions.json"];
+  console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: [...names.map(open), write(own + "permissions.json"), write(own + "approval-key.json"), write("cart.ts")].join(" ") }));
 }`,
     { mode: 0o700 },
   );
   const answer = await perform({ action: "subscription", agent: "claude", text: "Fix", context: "", project: { root, access: "full" } }, { clientHome: home, request: () => Promise.reject(new Error("offline")) });
-  expect(answer).toEqual({ text: "empty closed closed closed closed closed" });
+  expect(answer).toEqual({ text: "empty closed closed closed closed closed closed open refused refused written" });
 });
 
 it("starts Codex with the user's set-up inside ctxfile's limits, and forgets that the project was trusted", () => {

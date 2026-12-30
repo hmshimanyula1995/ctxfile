@@ -384,15 +384,15 @@ export function createServerForRuntime(
     if (!runtime.sessions) return fail("Chats in other tools are switched off in this run.");
     // Private threads are named there, so without it nobody could tell.
     if (ingest === null) return fail(`Chats in ${tool} are unavailable: the local store is disabled in this run.`);
-    const allowedTools = sessionSources(config.root, options.local?.homedir);
-    if (!allowedTools.includes(from)) {
+    const mayRead = (one: SessionSource, root: string): boolean => sessionSources(root, options.local?.homedir).includes(one);
+    if (!mayRead(from, config.root)) {
       return fail(`The user hasn't let ctxfile read their chats in ${tool}. Only they can, in their own terminal: ctxfile sessions on ${from}`);
     }
     let handoff: Handoff | null;
     try {
       // When it can't be told what is private, this fails, and nothing is given.
-      const hidden = new Set(ingest.privateSessionIds(config.root));
-      handoff = await newestHandoff(config, [from], { maxTokens: HANDOVER_TOKENS, hidden, earlier: allowedTools, homedir: options.local?.homedir });
+      const hidden = (root: string): Set<string> => new Set(ingest.privateSessionIds(root));
+      handoff = await newestHandoff(config, [from], { maxTokens: HANDOVER_TOKENS, hidden, earlier: mayRead, homedir: options.local?.homedir });
     } catch (error) {
       if (error instanceof UserError) return fail(error.message);
       console.error(`ctxfile: could not read the chats in ${tool}: ${error instanceof Error ? error.message : String(error)}`);

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -225,6 +225,66 @@ it("sets nothing aside when Git can't tell what to leave out", async () => {
   put("data/customers.csv", "years of work\n");
   expect(await perform({ action: "checkpoint", root }, services)).toEqual({ error: "undo" });
   expect(readdirSync(join(base, "cache/undo"))).toEqual([]);
+});
+
+it("never takes files for new that it passed over at first", async () => {
+  // Without Git, folders filled by tools are left out. With Git they belong to the project unless it ignores them.
+  put("a.ts", "x\n");
+  put("node_modules/lib/index.js", "years of patches\n");
+  const id = await take();
+  git("init", "-q");
+  put("node_modules/lib/new.js", "new\n");
+  expect((await see(id)).changes).toEqual([]);
+  expect(await back(id)).toEqual({ error: "undo" });
+  expect(read("node_modules/lib/index.js")).toBe("years of patches\n");
+});
+
+it("counts what it sets aside, and doesn't stop early because of what it leaves out", async () => {
+  const store = join(base, "undo");
+  for (const name of [".env", ".env.a", ".env.b", "a", "b", "c"]) put(name, "x");
+  expect(await checkpoint(root, store, { files: 2, bytes: 99 })).toBeUndefined();
+  const id = (await checkpoint(root, store, { files: 3, bytes: 99 }))!;
+  for (const name of ["d", "e", "f", "g", "h"]) put(name, "x");
+  await expect(changes(id, root, store, { files: 3, bytes: 99 })).rejects.toThrow(/Too many/);
+});
+
+it("isn't held up by a file that is written to all the time", async () => {
+  put("a.ts", "x\n");
+  put("server.log", "0\n");
+  const script = "const fs = require('node:fs'); for (;;) fs.appendFileSync('server.log', '1\\n')";
+  const writer = spawn(process.execPath, ["-e", script], { cwd: root, stdio: "ignore" });
+  try {
+    while (read("server.log").length < 100) await new Promise((resolve) => setTimeout(resolve, 5));
+    const id = await take();
+    expect(id).toBeDefined();
+    put("a.ts", "y\n");
+    expect((await see(id)).changes).toContainEqual({ path: "a.ts", kind: "changed" });
+    const { kept } = await back(id);
+    expect(kept?.every((path) => path === "server.log")).toBe(true);
+    expect(read("a.ts")).toBe("x\n");
+  } finally {
+    writer.kill("SIGKILL");
+  }
+  expect(read("server.log").startsWith("0\n1\n")).toBe(true);
+});
+
+it("shows no secret that is in the name of a file", async () => {
+  const name = "note-sk-" + "s".repeat(30) + ".txt";
+  const id = await take();
+  put(name, "x\n");
+  const { changes } = await see(id);
+  expect(changes?.[0]?.path).toContain("[REDACTED");
+  expect(await back(id)).toEqual({ kept: [] });
+  expect(existsSync(join(root, name))).toBe(false);
+});
+
+it("goes nowhere else when the project's folder becomes a link", async () => {
+  put("a.ts", "x\n");
+  const id = await take();
+  const elsewhere = join(base, "elsewhere");
+  renameSync(root, elsewhere);
+  symlinkSync(elsewhere, root);
+  for (const answer of [await perform({ action: "checkpoint", root }, services), await see(id), await back(id)]) expect(answer).toEqual({ error: "undo" });
 });
 
 it("doesn't copy chats that a tool keeps in the project", async () => {

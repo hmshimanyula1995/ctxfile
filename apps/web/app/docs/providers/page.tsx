@@ -139,7 +139,8 @@ export default function Providers() {
       <p>
         Connections shows how much of your plan is used and when it starts over, for the clients that say:
         Codex when you choose <strong>Refresh</strong>, Claude Code with each answer. You can also have the page
-        check each time you open it. Asking uses nothing of your plan, but Codex contacts OpenAI for it. The
+        check each time you open it. ctxfile also asks Codex right after you sign in to it, and when Codex says
+        that a limit is reached. Asking uses nothing of your plan, but Codex contacts OpenAI for it. The
         other clients don’t report it, so ctxfile shows nothing rather than a guess.
       </p>
       <p>

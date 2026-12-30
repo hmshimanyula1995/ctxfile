@@ -86,11 +86,12 @@ ctxfile ask gemini "do you agree with this plan?" --chat`}</code></pre>
       </p>
       <ul>
         <li>
-          Claude Code and Codex look at the project by themselves. Files that can hold secrets, such as{" "}
-          <code>.env</code>, are closed to them.
+          Claude Code and Codex look at the project by themselves, and at nothing around it. Files that can hold
+          secrets, such as <code>.env</code>, and chats that a tool keeps in the project are closed to them. On
+          Windows, only Claude Code does.
         </li>
         <li>
-          Gemini CLI and OpenCode can&apos;t be kept from such files, so they don&apos;t see the project. They answer
+          The others can&apos;t be kept from such files, so they don&apos;t see the project. They answer
           from your question, the project&apos;s git state and, with <code>--chat</code>, your chat.
         </li>
         <li>

@@ -165,7 +165,10 @@ export async function offerChats(root: string, { homedir, confirm = confirmOnTer
   const tools = toolsWithChats(config);
   if (tools.length === 0) return;
   console.error(`\nYou may have chats about this project in ${tools.map((tool) => TOOL_NAMES[tool]).join(", ")} already.`);
-  const yes = await confirm("May the AI tools you connected see excerpts of them, with the secrets ctxfile recognizes taken out?");
+  console.error(
+    `If you say yes, every AI tool that uses ctxfile in ${config.root} can read them, now and later, also chats you have from now on. The secrets ctxfile recognizes are taken out. It stays that way until you run: ctxfile sessions off`
+  );
+  const yes = await confirm("May they read your chats about this project?");
   changeSessionSources(config.root, yes ? { on: tools } : { off: tools }, homedir);
   console.error(yes ? "ctxfile: allowed for this project. Take it back with: ctxfile sessions off" : "ctxfile: they stay closed. Change your mind with: ctxfile sessions on");
 }

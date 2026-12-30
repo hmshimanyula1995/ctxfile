@@ -299,6 +299,13 @@ function project(input: ProjectRequest, directory: string): Result {
   }
 }
 
+/** The project the user allowed something in. A link there now would lead that permission somewhere else. */
+function samePlace(directory: string): string {
+  const root = projectRoot(directory);
+  if (root !== directory) throw new Error("The project moved");
+  return root;
+}
+
 /** What an agent is told when it may use the project. What it can do is up to its client, not to these words. */
 function projectRules(root: string, access: "read" | "edit" | "full"): string[] {
   const may = {
@@ -448,7 +455,7 @@ export async function perform(raw: unknown, services: DesktopServices): Promise<
       // Where the client can't tell the user's tools from the project's, changing files is as far as it goes.
       const access = input.project.access === "full" && !providers[input.agent].full ? "edit" : input.project.access;
       try {
-        project = { root: projectRoot(input.project.root), edit: access !== "read", full: access === "full" };
+        project = { root: samePlace(input.project.root), edit: access !== "read", full: access === "full" };
         rules = projectRules(project.root, access);
       } catch {
         return { error: "folder" };
@@ -470,11 +477,12 @@ export async function perform(raw: unknown, services: DesktopServices): Promise<
   if (input.action === "checkpoint" || input.action === "changes" || input.action === "restore") {
     const store = join(services.cacheDir ?? join(homedir(), ".ctxfile"), "undo");
     try {
-      const root = projectRoot(input.root);
+      const root = samePlace(input.root);
       if (input.action === "checkpoint") return { checkpoint: await checkpoint(root, store) };
       if (input.action === "changes") {
         const all = await changes(input.checkpoint, root, store);
-        return { changes: all.slice(0, 500), changed: all.length };
+        // They are shown in the chat, and only shown: undo goes by its own list.
+        return { changes: all.slice(0, 500).map(({ path, kind }) => ({ path: clean(path), kind })), changed: all.length };
       }
       return { kept: await restore(input.checkpoint, root, store, input.again) };
     } catch {

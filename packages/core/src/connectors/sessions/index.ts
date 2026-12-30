@@ -78,10 +78,10 @@ export interface Handoff extends SessionDigest {
 
 export interface HandoffOptions {
   maxTokens: number;
-  /** The sessions of private threads, which are given to nobody. */
-  hidden: ReadonlySet<string>;
-  /** Tools whose chats may be given out as part of one that took them over. */
-  earlier: readonly SessionSource[];
+  /** The sessions of a project's private threads, which are given to nobody. */
+  hidden: (root: string) => ReadonlySet<string>;
+  /** Whether a chat of this tool about that project may be given out as part of one that took it over. */
+  earlier: (tool: SessionSource, root: string) => boolean;
   homedir?: string;
 }
 
@@ -123,21 +123,24 @@ export async function newestHandoff(
   const root = realPath(config.root);
   /** A private chat can lie at the root of others, so with one of those nothing of the row is given out. */
   const allowed = (parts: HandoverPart[]): HandoverPart[] =>
-    parts.some(({ session }) => hidden.has(session)) ? [] : parts.filter(({ tool }) => earlier.includes(tool));
+    parts.some((part) => hidden(part.root).has(part.session)) ? [] : parts.filter((part) => earlier(part.tool, part.root));
+  const here = hidden(config.root);
 
-  /** The newest chat of a tool among this many, or whether looking at more could find one. */
-  const look = async (tool: SessionSource, maxSessions: number): Promise<Handoff | "more" | null> => {
+  /** The newest chat of a tool among this many. */
+  const look = async (tool: SessionSource, maxSessions: number): Promise<Handoff | null> => {
     const chats: (Pick<Handoff, "opening" | "before"> & { text: string })[] = [];
     // The connector gets a number in place of the text, since two chats can read the same.
     const digest = (turns: Turn[], room: number): string => {
       const [first, ...later] = turns;
-      const kept = first ? keptHandover(homedir, first.text) : null;
+      const handed = first ? keptHandover(homedir, first.text) : null;
+      // One of another project says nothing here, not even what was asked for.
+      const kept = handed?.roots.some((own) => realPath(own) === root) ? handed : null;
       // It began by reading a file; what the user asked for is what stood in there.
       const text = first && kept
         ? buildHandoff([{ ...first, text: kept.request }, ...later], Math.floor(room * (1 - SHARE_BEFORE)))
         : buildHandoff(turns, room);
-      const before = kept?.roots.some((own) => realPath(own) === root) ? allowed(kept.parts) : [];
-      chats.push({ text, opening: (before.length > 0 ? kept?.title : kept?.request) ?? first?.text ?? "", before });
+      const before = allowed(kept?.parts ?? []);
+      chats.push({ text, opening: before[0]?.title ?? kept?.request ?? first?.text ?? "", before });
       return `handoff:${chats.length - 1}`;
     };
     const connector = CREATE[tool]({ maxSessions, maxTokensPerSession: maxTokens, digest });
@@ -145,18 +148,18 @@ export async function newestHandoff(
     const { sessions = [] } = await connector.snapshot({ config, budget: new TokenBudget(maxTokens) });
     const useful = sessions.flatMap((session): Handoff[] => {
       const chat = chats[Number(/^handoff:(\d+)$/.exec(session.digest)?.[1] ?? NaN)];
-      if (!chat || hidden.has(session.sessionId) || chat.opening.startsWith(QUESTION)) return [];
+      if (!chat || here.has(session.sessionId) || chat.opening.startsWith(QUESTION)) return [];
       return [{ ...session, tool, digest: chat.text, opening: chat.opening, before: chat.before }];
     });
-    const newest = useful.sort((a, b) => lastActive(b) - lastActive(a))[0];
-    return newest ?? (sessions.length >= maxSessions ? "more" : null);
+    return useful.sort((a, b) => lastActive(b) - lastActive(a))[0] ?? null;
   };
 
   for (const tool of tools) {
     try {
-      let chat: Handoff | "more" | null = "more";
-      for (let many = FIRST_LOOK; chat === "more" && many <= LAST_LOOK; many *= 8) chat = await look(tool, many);
-      if (chat !== null && chat !== "more") found.push(chat);
+      let chat: Handoff | null = null;
+      // Some tools count empty chats too, so a short answer doesn't mean that there are no more.
+      for (let many = FIRST_LOOK; chat === null && many <= LAST_LOOK; many *= 8) chat = await look(tool, many);
+      if (chat !== null) found.push(chat);
     } catch (error) {
       failures.push(error);
     }

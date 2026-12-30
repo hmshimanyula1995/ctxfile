@@ -23,8 +23,10 @@ const DENIED_BASENAME_PATTERNS: RegExp[] = [
 /** The same as patterns, for programs that take a list of files to keep closed. */
 export const DENIED_GLOBS = [
   ...[".env*", "*.pem", "*.key", "*.p12", "*.pfx", "*.p8", "*.ppk", "*.keystore", ".npmrc", ".netrc"],
-  ...["id_rsa*", "id_ed25519*", "id_ecdsa*", "id_dsa*", "*credentials*", "*Credentials*", "approval-key.json*", "vault.json*"],
+  ...["id_rsa*", "id_ed25519*", "id_ecdsa*", "id_dsa*", "*credentials*", "approval-key.json*", "vault.json*"],
 ] as const;
+/** The same for any capitals. Every program reads brackets in a pattern, and few can be told not to look at case. */
+export const inAnyCase = (glob: string): string => glob.replace(/[a-z]/gi, (letter) => `[${letter.toLowerCase()}${letter.toUpperCase()}]`);
 /** Folders in the user's home that hold keys and sign-ins. */
 export const DENIED_FOLDERS = [".ssh", ".aws", ".gnupg", ".kube", ".config/gh", ".ctxfile"] as const;
 

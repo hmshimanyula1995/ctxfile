@@ -76,6 +76,21 @@ private actor Engine {
     #expect(next.projectAccess == [root: .edit])
 }
 
+@Test @MainActor func aFolderThatBecomesALinkLosesItsAccess() throws {
+    let files = FileManager.default
+    let base = files.temporaryDirectory.appending(path: "access-" + UUID().uuidString)
+    let (project, other) = (base.appending(path: "shop"), base.appending(path: "other"))
+    for folder in [project, other] { try files.createDirectory(at: folder, withIntermediateDirectories: true) }
+    defer { try? files.removeItem(at: base) }
+    let model = try workspace(.talk)
+    model.active = Conversation(root: project.path, lead: .claude)
+    model.access = .full
+    #expect(model.projectWork == ProjectWork(root: Bridge.physicalRoot(project.path), access: .full))
+    try files.removeItem(at: project)
+    try files.createSymbolicLink(at: project, withDestinationURL: other)
+    #expect(model.access == .talk && model.projectWork == nil)
+}
+
 @Test @MainActor func changesComeWithTheAnswerAndCanBeTakenBack() async throws {
     let model = try workspace(.edit)
     let engine = Engine()

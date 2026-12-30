@@ -13,6 +13,7 @@ import { encodeProjectPath } from "../src/connectors/sessions/claudeCode.js";
 import { buildHandoff, type Turn } from "../src/connectors/sessions/digest.js";
 import { estimateTokens } from "../src/engine/tokens.js";
 import { changeSessionSources, sessionSources, setSessionSources } from "../src/permissions.js";
+import { findProgram } from "../src/programs.js";
 import { createRuntime, type Runtime, type RuntimeOptions } from "../src/runtime.js";
 import { createServerForRuntime } from "../src/server.js";
 import { ingestInputSchema } from "../src/ingest.js";
@@ -293,6 +294,41 @@ describe("ctxfile switch", () => {
     expect((await run(["--print", "--from", "codex"], yes)).printed).toContain("the velvet plan");
   });
 
+  it("asks the project a chat began in, wherever the work went on, and forgets the title with the chat", async () => {
+    setSessionSources(root, ["claude-code"], home);
+    claudeChat(["the velvet plan"]);
+    git(root, "init", "-b", "main");
+    git(root, "commit", "--allow-empty", "-m", "start");
+    const { launched } = await run(["codex", "--worktree", "write the test"]);
+    const project = root;
+    root = launched!.cwd;
+    answered(launched!, "The test is there.");
+    setSessionSources(root, ["codex"], home);
+    const from = async () => (await run(["--print", "--from", "codex"])).printed;
+    expect(await from()).toContain("the velvet plan");
+    // Taken back there, or made private there.
+    setSessionSources(project, [], home);
+    expect(await from()).not.toContain("velvet");
+    setSessionSources(project, ["claude-code"], home);
+    makePrivate("s1", project);
+    expect(await from()).not.toContain("velvet");
+    await run(["claude"]);
+    expect(said.join("\n")).toContain('with "write the test" from Codex');
+  });
+
+  it("takes nothing of a handover that belongs to another project", async () => {
+    setSessionSources(root, ["claude-code"], home);
+    claudeChat(["the velvet plan"]);
+    const { launched } = await run(["codex", "the secret request"]);
+    root = path.join(home, "work", "other");
+    mkdirSync(root);
+    setSessionSources(root, ["codex", "claude-code"], home);
+    answered(launched!, "Done.");
+    const { printed } = await run(["--print"]);
+    expect(printed).toContain("Done.");
+    expect(printed).not.toMatch(/velvet|secret request/);
+  });
+
   it("doesn't give on what is older than a week, even when nothing has cleared it away", async () => {
     setSessionSources(root, ["claude-code", "codex"], home);
     claudeChat(["the velvet plan"]);
@@ -337,6 +373,33 @@ describe("ctxfile switch", () => {
   });
 
   const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+
+  it("doesn't run a filter that is only set for the new branch", async () => {
+    setSessionSources(root, ["claude-code"], home);
+    claudeChat(["Add retries"]);
+    git(root, "init", "-b", "main");
+    writeFileSync(path.join(root, "a.txt"), "one\n");
+    writeFileSync(path.join(root, ".gitattributes"), "*.txt filter=evil\n");
+    git(root, "add", ".");
+    git(root, "commit", "-m", "start");
+    const ran = path.join(home, "RAN").replaceAll("\\", "/");
+    writeFileSync(path.join(root, ".git", "later"), `[filter "evil"]\n\tsmudge = sh -c 'echo x > "${ran}"; cat'\n\trequired = true\n`.replaceAll('"' + ran + '"', `\\"${ran}\\"`));
+    git(root, "config", "includeIf.onbranch:ctxfile/**.path", "later");
+    const { launched } = await run(["codex", "--worktree"]);
+    expect(readFileSync(path.join(launched!.cwd, "a.txt"), "utf8").trim()).toBe("one");
+    expect(existsSync(ran)).toBe(false);
+  });
+
+  it("makes no folder for an agent that isn't there", async () => {
+    setSessionSources(root, ["claude-code"], home);
+    claudeChat(["Add retries"]);
+    git(root, "init", "-b", "main");
+    git(root, "commit", "--allow-empty", "-m", "start");
+    const gitFolder = findProgram(["git"], root).file!;
+    vi.stubEnv("PATH", path.dirname(gitFolder));
+    await expect(run(["codex", "--worktree"], { launch: undefined })).rejects.toThrow(/not installed/);
+    expect(readdirSync(path.dirname(root))).toEqual(["app"]);
+  });
 
   it("runs nothing the project brings when it makes a worktree, and copies no changes to files with secrets", async () => {
     setSessionSources(root, ["claude-code"], home);
@@ -419,7 +482,7 @@ describe("ctxfile switch", () => {
         interactive: true,
         env: {},
         confirm: () => Promise.reject(new Error("asked the user")),
-        ask: async (bin, args, question, cwd) => (asked.push({ bin, args, question, cwd }), `${bin} says yes`),
+        ask: async (bin, args, question, cwd) => (asked.push({ bin, args: args(`/opt/${bin}`), question, cwd }), `${bin} says yes`),
         print: (text) => (printed += text),
         out: (text) => said.push(text),
         ...deps,
@@ -431,9 +494,10 @@ describe("ctxfile switch", () => {
       const { code, asked, printed } = await ask(["codex,claude", "is", "this safe?"]);
       expect(code).toBe(0);
       expect(asked.map(({ bin, cwd }) => [bin, cwd])).toEqual([["codex", root], ["claude", root]]);
-      expect(asked[0]!.args).toEqual(expect.arrayContaining(["--ignore-user-config", "permissions.ctxfile.extends=':read-only'"]));
-      expect(asked[0]!.args.join(" ")).toMatch(/'\*\*\/\.env\*'='deny'.*'~\/\.ssh'='deny'/);
-      expect(asked[1]!.args.join(" ")).toMatch(/--safe-mode --strict-mcp-config --tools Read,Grep,Glob --disallowedTools Read\(\*\*\/\.env\*\)/);
+      expect(asked[0]!.args).toEqual(expect.arrayContaining(["--ignore-user-config", "default_permissions='ctxfile'"]));
+      expect(asked[0]!.args.join(" ")).toContain("'**/.[eE][nN][vV]*'='deny'");
+      expect(asked[0]!.args.join(" ")).toContain("'**/.[aA][iI][dD][eE][rR].*'='deny'");
+      expect(asked[1]!.args.join(" ")).toMatch(/--safe-mode --strict-mcp-config --tools Read,Grep,Glob --disallowedTools Read\(\*\*\/\.\[eE\]\[nN\]\[vV\]\*\)/);
       // cmd.exe would take these for its own.
       for (const { args } of asked) expect(args.join("")).not.toMatch(/["%]/);
       expect(asked[0]!.question).toBe(asked[1]!.question);
@@ -527,12 +591,12 @@ describe("ctxfile switch", () => {
   });
 
   /** Saves a session of this tool to a thread, and makes the thread private. */
-  function makePrivate(sessionId: string): void {
-    const store = new IngestStore(path.join(loadConfig({ root }).cacheDir, "ingest.db"));
+  function makePrivate(sessionId: string, project = root): void {
+    const store = new IngestStore(path.join(loadConfig({ root: project }).cacheDir, "ingest.db"));
     try {
       const session = { session_id: sessionId, summary: "a secret plan", thread: "Secret" };
-      store.ingest(root, ingestInputSchema.parse({ ctxfile_ingest_schema: "2", source: { harness: "codex" }, session }), Date.now(), "save_session");
-      expect(store.setThreadPrivate(root, store.listThreads(root)[0]!.id, true, Date.now())).toBe(true);
+      store.ingest(project, ingestInputSchema.parse({ ctxfile_ingest_schema: "2", source: { harness: "codex" }, session }), Date.now(), "save_session");
+      expect(store.setThreadPrivate(project, store.listThreads(project)[0]!.id, true, Date.now())).toBe(true);
     } finally {
       store.close();
     }

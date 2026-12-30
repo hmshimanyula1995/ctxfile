@@ -29,6 +29,7 @@ extension WorkspaceModel {
         guard setup[agent] == nil, !locked, let status = accounts[agent] else { return nil }
         if status == .missing, agent.installerHost == nil { return nil }
         setupProblems[agent] = nil
+        limits[agent] = nil
         setup[agent] = status == .missing ? .installing : .signingIn
         let task = Task {
             defer {

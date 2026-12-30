@@ -1,8 +1,12 @@
 import { spawn } from "node:child_process";
+import os from "node:os";
+import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
+import { CHAT_GLOBS } from "./connectors/tool-chats.js";
+import { isWithin, realPath } from "./paths.js";
 import type { SessionSource } from "./permissions.js";
 import { findProgram, safeEnvironment } from "./programs.js";
-import { DENIED_FOLDERS, DENIED_GLOBS, redactContent } from "./redact.js";
+import { DENIED_FOLDERS, DENIED_GLOBS, inAnyCase, redactContent } from "./redact.js";
 import { singleLine } from "./tasks.js";
 
 /**
@@ -25,23 +29,37 @@ interface AgentProgram {
  * secrets. The others answer from the text of the question, in an empty folder.
  */
 interface Ask {
-  args: string[];
+  /** For the program at this place. */
+  args: (file: string) => string[];
   env?: Record<string, string>;
   seesProject: boolean;
 }
 
 /** What the agents sign in with. None has a reason to read one, not even its own. */
 const SIGN_INS = [".claude/.credentials.json", ".codex/auth.json", ".gemini/oauth_creds.json", ".local/share/opencode/auth.json"];
-const CLAUDE_CLOSED = [...DENIED_GLOBS.map((name) => `Read(**/${name})`), ...DENIED_FOLDERS.map((folder) => `Read(~/${folder}/**)`), ...SIGN_INS.map((file) => `Read(~/${file})`)];
+/** Files with secrets, and chats, which need the user's leave of their own. */
+const CLOSED = [...DENIED_GLOBS, ...CHAT_GLOBS].map((glob) => `**/${inAnyCase(glob)}`);
+const CLAUDE_CLOSED = [...CLOSED.map((glob) => `Read(${glob})`), ...DENIED_FOLDERS.map((folder) => `Read(~/${folder}/**)`), ...SIGN_INS.map((file) => `Read(~/${file})`)];
 
 /** Settings for Codex, in the kind of quotes that cmd.exe leaves alone. */
 const codexSettings = (settings: Record<string, string>): string[] => Object.entries(settings).flatMap(([name, value]) => ["-c", `${name}=${value}`]);
 const table = (entries: [string, string][]): string => `{${entries.map(([name, value]) => `'${name}'=${value}`).join(",")}}`;
-const CODEX_CLOSED = table([
-  [":root", "'read'"],
-  [":workspace_roots", table(DENIED_GLOBS.map((name) => [`**/${name}`, "'deny'"]))],
-  ...[...DENIED_FOLDERS, ...SIGN_INS].map((place): [string, string] => [`~/${place}`, "'deny'"]),
-]);
+/** Only the project and the system itself: other projects have secrets too. Codex also starts itself again for each command. */
+function codexFiles(file: string): string {
+  const real = realPath(file);
+  const scope = `${path.sep}node_modules${path.sep}@openai${path.sep}`;
+  const at = real.indexOf(scope);
+  const folder = path.dirname(real);
+  const above = path.dirname(folder);
+  // A program often lies next to what it needs, in "bin". The folder above is its own unless it is the home folder, one around it, or one like ~/.local.
+  const isOwn = path.basename(folder) === "bin" && !isWithin(os.homedir(), above) && path.dirname(above) !== realPath(os.homedir());
+  const own = at !== -1 ? real.slice(0, at + scope.length - 1) : isOwn ? above : folder;
+  return table([
+    [":minimal", "'read'"],
+    ...(own.includes("'") ? [] : [[own, "'read'"] as [string, string]]),
+    [":workspace_roots", table([[".", "'read'"], ...CLOSED.map((glob): [string, string] => [glob, "'deny'"])])],
+  ]);
+}
 
 /** Codex reads files anywhere by itself; OpenCode asks the user first. */
 export const AGENT_PROGRAMS: Partial<Record<SessionSource, AgentProgram>> = {
@@ -49,7 +67,7 @@ export const AGENT_PROGRAMS: Partial<Record<SessionSource, AgentProgram>> = {
     bin: "claude",
     open: (prompt, folder) => [prompt, "--add-dir", folder],
     ask: {
-      args: ["--print", "--safe-mode", "--strict-mcp-config", "--tools", "Read,Grep,Glob", "--disallowedTools", ...CLAUDE_CLOSED, "--permission-mode", "dontAsk", "--no-session-persistence"],
+      args: () => ["--print", "--safe-mode", "--strict-mcp-config", "--tools", "Read,Grep,Glob", "--disallowedTools", ...CLAUDE_CLOSED, "--permission-mode", "dontAsk", "--no-session-persistence"],
       seesProject: true,
     },
   },
@@ -57,25 +75,25 @@ export const AGENT_PROGRAMS: Partial<Record<SessionSource, AgentProgram>> = {
     bin: "codex",
     open: (prompt) => [prompt],
     ask: {
-      args: [
+      args: (file) => [
         ...["exec", "--ignore-user-config", "--ephemeral", "--skip-git-repo-check", "--color", "never"],
         ...["hooks", "plugins", "apps", "multi_agent"].flatMap((feature) => ["--disable", feature]),
         ...codexSettings({
           default_permissions: "'ctxfile'",
-          "permissions.ctxfile.extends": "':read-only'",
-          "permissions.ctxfile.filesystem": CODEX_CLOSED,
+          "permissions.ctxfile.filesystem": codexFiles(file),
           web_search: "'disabled'",
         }),
         "-",
       ],
-      seesProject: true,
+      // Its limits for files are not the same on Windows.
+      seesProject: process.platform !== "win32",
     },
   },
   gemini: {
     bin: "gemini",
     open: (prompt, folder) => ["--prompt-interactive", prompt, "--include-directories", folder],
     ask: {
-      args: ["--skip-trust", "--approval-mode", "plan", "--extensions", "none", "--allowed-mcp-server-names", "none", "--prompt", "Answer the question above."],
+      args: () => ["--skip-trust", "--approval-mode", "plan", "--extensions", "none", "--allowed-mcp-server-names", "none", "--prompt", "Answer the question above."],
       seesProject: false,
     },
   },
@@ -83,7 +101,7 @@ export const AGENT_PROGRAMS: Partial<Record<SessionSource, AgentProgram>> = {
     bin: "opencode",
     open: (prompt) => ["--prompt", prompt],
     ask: {
-      args: ["run", "--pure", "--agent", "plan"],
+      args: () => ["run", "--pure", "--agent", "plan"],
       env: { OPENCODE_CONFIG_CONTENT: JSON.stringify({ permission: { "*": "deny" } }) },
       seesProject: false,
     },
@@ -101,7 +119,7 @@ function forShell(args: string[]): string[] {
 }
 
 /** The user's own program by its full path. One that comes with the project could be anything. */
-function locate(bin: string, root: string): string {
+export function locateAgent(bin: string, root: string): string {
   const { file, inProject } = findProgram([bin], root, { endings: [".exe", ".cmd", ".bat"] });
   if (file !== null) return file;
   if (inProject) throw new Error(`ctxfile found "${bin}" only inside the project, and never runs a program that comes with one. Install it on this computer`);
@@ -118,7 +136,7 @@ export interface RunOptions {
 export async function openAgent(bin: string, args: string[], cwd: string, { root = cwd }: RunOptions = {}): Promise<number> {
   let file: string;
   try {
-    file = locate(bin, root);
+    file = locateAgent(bin, root);
   } catch (error) {
     throw new Error(`${error instanceof Error ? error.message : String(error)}. With --print you can paste the chat into any tool`);
   }
@@ -145,12 +163,12 @@ const PATIENCE_MS = 15 * 60_000;
 const MAX_ANSWER = 4 * 1024 * 1024;
 
 /** One question to an agent that then ends. Gives its answer, or throws with the last thing it complained about. */
-export async function askAgent(bin: string, args: string[], question: string, cwd: string, { root = cwd, env: extra = {} }: RunOptions = {}): Promise<string> {
-  const file = locate(bin, root);
+export async function askAgent(bin: string, args: (file: string) => string[], question: string, cwd: string, { root = cwd, env: extra = {} }: RunOptions = {}): Promise<string> {
+  const file = locateAgent(bin, root);
   // Claude Code refuses to start inside Claude Code, which only matters for one that stays open.
   const { CLAUDECODE: _inside, ...env } = safeEnvironment(root);
   return new Promise((resolve, reject) => {
-    const child = spawn(forShell([file])[0]!, forShell(args), { cwd, env: { ...env, ...extra, [ASKED]: "1" }, stdio: ["pipe", "pipe", "pipe"], shell: SHELL, windowsHide: true, timeout: PATIENCE_MS });
+    const child = spawn(forShell([file])[0]!, forShell(args(file)), { cwd, env: { ...env, ...extra, [ASKED]: "1" }, stdio: ["pipe", "pipe", "pipe"], shell: SHELL, windowsHide: true, timeout: PATIENCE_MS });
     let [answer, complaint] = ["", ""];
     child.stdout.setEncoding("utf8").on("data", (text: string) => {
       answer += text;

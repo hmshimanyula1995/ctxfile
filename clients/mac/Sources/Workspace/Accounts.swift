@@ -169,6 +169,8 @@ extension WorkspaceModel {
         do {
             let status = try await run(Request(action: "accounts")).accounts ?? [:]
             accounts = Dictionary(uniqueKeysWithValues: Agent.web.map { ($0, status[$0.rawValue] ?? .missing) })
+            // Another account can come next, and this one's plan says nothing about it.
+            limits = limits.filter { accounts[$0.key]?.usable == true }
             // What was solved some other way since, such as in Terminal, is no problem any more.
             setupProblems = setupProblems.filter { agent, problem in
                 accounts[agent] != .ready && (problem != .install || accounts[agent] == .missing)

@@ -61,16 +61,18 @@ struct FileChanges: Codable, Equatable, Sendable {
 extension WorkspaceModel {
     /// For the project of this thread.
     var access: ProjectAccess {
-        get { root.flatMap { projectAccess[$0] } ?? .talk }
+        get { place.flatMap { projectAccess[$0] } ?? .talk }
         set {
-            guard let root, !locked else { return }
-            projectAccess[root] = newValue == .talk ? nil : newValue
+            guard let place, !locked else { return }
+            projectAccess[place] = newValue == .talk ? nil : newValue
             preferences.set(projectAccess.mapValues(\.rawValue), forKey: "projectAccess")
         }
     }
+    /// Where the project really is. Should its folder become a link to another one, nothing is allowed there.
+    private var place: String? { root.map(Bridge.physicalRoot) }
     var projectWork: ProjectWork? {
-        guard let root, access != .talk else { return nil }
-        return ProjectWork(root: root, access: access)
+        guard let place, access != .talk else { return nil }
+        return ProjectWork(root: place, access: access)
     }
 
     func loadAccess() {

@@ -140,6 +140,15 @@ private func window(_ used: Int, minutes: Int? = 300, in hours: Double? = nil, f
     #expect(model.setup.isEmpty && model.setupProblems.isEmpty && model.notice == nil && !model.locked)
 }
 
+@Test @MainActor func aPlanIsForgottenWithItsAccount() async throws {
+    let model = WorkspaceModel()
+    let plan = PlanLimits(windows: [window(100, in: 2)], reached: true)
+    model.limits = [.chatgpt: plan, .claude: plan]
+    let signedOut = Engine(.signIn)
+    await model.refreshAccounts(using: { try await signedOut.run($0) })
+    #expect(model.limits.isEmpty)
+}
+
 @Test func windowsThatStartedOverSayNothing() throws {
     let plan = PlanLimits(windows: [window(100, in: 1, from: noon), window(40, minutes: 10_080, in: 90, from: noon)], reached: true)
     #expect(plan.current(at: noon) == plan)
