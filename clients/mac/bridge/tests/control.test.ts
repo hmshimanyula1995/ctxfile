@@ -731,6 +731,11 @@ describe("working in a window", () => {
       elements = [...elements, { index: 20, role: "AXSecureTextField", label: "PIN", value: "", parent: 2 }];
       await desk.look(5);
       await expect(press("4")).rejects.toThrow("only for the user");
+      // Not even one that could be the first page of a list.
+      keypad("1", "2");
+      elements = [...elements, { index: 20, role: "AXSecureTextField", label: "PIN", value: "", parent: 2 }];
+      await desk.look(5);
+      await expect(press("1")).rejects.toThrow("only for the user");
       expect(driver.click).not.toHaveBeenCalled();
     });
   });

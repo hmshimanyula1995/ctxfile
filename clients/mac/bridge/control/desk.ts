@@ -383,8 +383,9 @@ export class Desk {
     const key = reach === "own" ? undefined : typedBy(element, elements);
     if (key === undefined) return { keys: before, isTheirs: true };
     const keys = [...before, key];
-    if (isCounting(keys)) return { keys, isTheirs: true };
     if (elements.some((item) => isField(item) && isSecretField(item))) throw new Refused("Passwords, codes and card details are only for the user to type. Ask them to do it.");
+    // The pages of a list, one after the other.
+    if (isCounting(keys)) return { keys, isTheirs: true };
     return { keys, isTheirs: spells(keys, this.options.task) };
   }
 

@@ -247,21 +247,31 @@ describe("voice station", () => {
       expect(kit.voice.session.inform).toHaveBeenCalledExactlyOnceWith(orbit);
     });
 
-    it("counts as heard once it was told, and not when the user left before", async () => {
+    it("counts as heard once it was told to its end", async () => {
       const heard = vi.spyOn(kit.harness, "toldOf");
       await deliver();
       kit.voice.events.responding(true);
       kit.voice.events.audio(second);
-      expect(heard).not.toHaveBeenCalled();
       kit.voice.events.responding(false);
+      expect(heard).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1_500);
       expect(heard).toHaveBeenCalledExactlyOnceWith(kit.harness.jobs.all[0]);
+    });
 
-      heard.mockClear();
-      await kit.harness.call("ask_agents", '{"agents":["claude"],"task":"Name it","access":"answer"}');
-      kit.runs[1]?.finish({ text: "Orbit" });
-      await vi.advanceTimersByTimeAsync(10);
-      kit.station.enter({ thread: "p", private: true });
+    it.each([
+      ["leaves for a private chat", () => kit.station.enter({ thread: "p", private: true })],
+      ["talks over it", () => kit.voice.events.hearing(true)],
+      ["hangs up", () => kit.station.handle("phone", { type: "stop" })],
+    ])("doesn't count as heard when the user %s in the middle of it", async (_how, leave) => {
+      const heard = vi.spyOn(kit.harness, "toldOf");
+      await deliver();
+      kit.voice.events.responding(true);
+      kit.voice.events.audio(second);
+      await vi.advanceTimersByTimeAsync(300);
+      leave();
+      const { events } = kit.voice;
+      events.hearing(false);
+      events.responding(false);
       await vi.advanceTimersByTimeAsync(1_500);
       expect(heard).not.toHaveBeenCalled();
     });

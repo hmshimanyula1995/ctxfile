@@ -100,7 +100,7 @@ export class Station {
   private lineCount = 0;
   private news: News[] = [];
   /** News the voice was given and the user has not heard to the end yet. */
-  private telling: { news: News[]; heard: boolean } = { news: [], heard: false };
+  private telling: { news: News[]; heard: boolean; isCut?: boolean } = { news: [], heard: false };
   /** The job that each piece of news is about. */
   private readonly about = new WeakMap<News, Job>();
   private responding = false;
@@ -612,6 +612,7 @@ export class Station {
   private cut(reply = false) {
     const { putting } = this;
     if (putting && (putting.begun || (reply && !this.quoted)) && !this.wasHeard()) putting.cut = true;
+    if (!this.wasHeard()) this.telling.isCut = true;
     this.playedBy = 0;
   }
   /** The next reply is about this request, or about something else. */
@@ -631,10 +632,11 @@ export class Station {
     if (putting && request?.id === putting.id && ++this.missed < ASKS) this.line(request);
   }
 
-  private told() {
-    const { news, heard } = this.telling;
+  /** "whole": nothing cut it off. */
+  private told(whole = false) {
+    const { news, isCut } = this.telling;
     this.telling = { news: [], heard: false };
-    for (const job of heard ? news.map((item) => this.about.get(item)) : []) if (job) this.harness.toldOf(job);
+    for (const job of whole && !isCut ? news.map((item) => this.about.get(item)) : []) if (job) this.harness.toldOf(job);
   }
   private tellAgain() {
     this.news = [...this.telling.news, ...this.news].slice(-10);
@@ -801,7 +803,7 @@ export class Station {
         session.cue(cue);
       } else if (this.news.length) {
         const { news } = this;
-        if (this.telling.heard) this.told();
+        if (this.telling.heard) this.told(true);
         this.telling = { news: [...this.telling.news, ...news].slice(-10), heard: false };
         this.news = [];
         this.puts();
@@ -809,7 +811,7 @@ export class Station {
         this.expect();
         session.inform(news);
       } else {
-        if (this.telling.heard) this.told();
+        if (this.telling.heard) this.told(true);
         if (this.announcing) return this.sleep("told");
         this.phase = "listening";
       }
