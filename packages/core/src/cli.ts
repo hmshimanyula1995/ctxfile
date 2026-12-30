@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { existsSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -38,14 +37,16 @@ import { ACCESS_USAGE, explainRetiredCommand, runAllow, runCleanup, runSessions 
 import { allowVault, serveAsks, settingsAllowed } from "./permissions.js";
 import { UserError } from "./user-error.js";
 import { formatThread, MEMORY_USAGE, runIngestImport, runMemory } from "./cli-memory.js";
-import { runTasks, TASKS_USAGE } from "./cli-tasks.js";
+import { confirmOnTerminal, runTasks, TASKS_USAGE } from "./cli-tasks.js";
+import { singleLine } from "./tasks.js";
 import { runDemo, type DemoCall } from "./cli-demo.js";
 import { forgetConsent, pauseCapture, remainingPause, resumeCapture, setConsent } from "./switches.js";
 import { runExport } from "./cli-export.js";
 import { CONNECT_USAGE, runConnect } from "./cli-connect.js";
 import { ASK_USAGE, runAsk } from "./cli-ask.js";
 import { runSwitch, SWITCH_USAGE } from "./cli-switch.js";
-import { generateToken } from "./ui/security.js";
+import { openBrowser } from "./ui/open-browser.js";
+import { createOneTimeLink, generateToken } from "./ui/security.js";
 import { createUiServer, DEFAULT_UI_PORT, listenOnAvailablePort } from "./ui/server.js";
 import { VERSION } from "./version.js";
 
@@ -122,7 +123,7 @@ pause / resume:
 threads:
   (no subcommand)   List this project's threads: durable work identities that
                     sessions from any client surface attach to and resume from
-  private <id>      Exclude a thread from auto-capture ('--off' to include again)
+  private <id>      Exclude a thread from auto-capture ('--off' shares it again; asks to confirm)
 
 vault (the encrypted Sync vault on a relay; passphrase via CTXFILE_VAULT_PASSPHRASE):
   create            --relay <url> --name <n> [--mode standard|strict]
@@ -250,12 +251,14 @@ async function runUi(args: CliArgs): Promise<void> {
   const config = loadConfig({ root: args.root, configPath: args.configPath });
   const runtime = createRuntime(config);
   const token = generateToken();
+  const link = createOneTimeLink();
   const staticDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "ui-dist");
   const server = createUiServer({
     config,
     service: runtime.service,
     stores: runtime.stores,
     token,
+    link,
     staticDir: existsSync(staticDir) ? staticDir : undefined,
     memory: runtime.ingest?.memory ?? null,
     // Tasks and handoff counters: the same SQLite file the MCP server writes.
@@ -266,22 +269,8 @@ async function runUi(args: CliArgs): Promise<void> {
   const url = `http://127.0.0.1:${port}/#token=${token}`;
   console.error(`ctxfile ui v${VERSION} serving ${config.root}`);
   console.error(`  ${url}`);
-  if (!args.noOpen) openBrowser(url);
-}
-
-/** Best-effort browser launch; failure is not an error (the URL is printed either way). */
-function openBrowser(url: string): void {
-  const [cmd, cmdArgs] =
-    process.platform === "darwin"
-      ? ["open", [url]]
-      : process.platform === "win32"
-        ? ["cmd", ["/c", "start", "", url]]
-        : ["xdg-open", [url]];
-  try {
-    spawn(cmd, cmdArgs as string[], { stdio: "ignore", detached: true }).unref();
-  } catch {
-    /* best-effort */
-  }
+  // Everyone on this computer can see what a program is started with, so the token isn't in there.
+  if (!args.noOpen) openBrowser(`http://127.0.0.1:${port}/open/${link.code}`, config.root);
 }
 
 /** The HTTP door: same engine and tools as stdio, served over Streamable
@@ -667,7 +656,7 @@ async function runSync(argv: string[]): Promise<void> {
 
 /** Threads are the durable identities sessions attach to; this is the
     read-side visibility for them, like `ingest list` is for sessions. */
-function runThreads(argv: string[]): void {
+async function runThreads(argv: string[]): Promise<void> {
   if (argv[0] === "private") {
     const id = Number(argv[1]);
     if (!Number.isInteger(id) || id < 1) throw new Error("threads private requires a numeric id from 'ctxfile threads'");
@@ -676,6 +665,11 @@ function runThreads(argv: string[]): void {
     const config = loadConfig({ root: args.root, configPath: args.configPath });
     const store = new IngestStore(path.join(config.cacheDir, "ingest.db"));
     try {
+      const thread = store.listThreads(config.root).find((one) => one.id === id);
+      if (off && thread?.private && !(await confirmOnTerminal(`Share "${singleLine(thread.title)}" again, with every agent, your vault, and all that was saved in the meantime?`))) {
+        console.error(`ctxfile: thread #${id} stays private`);
+        return;
+      }
       const changed = store.setThreadPrivate(config.root, id, !off);
       console.error(
         changed
@@ -815,7 +809,7 @@ async function main(): Promise<void> {
     return;
   }
   if (argv[0] === "ingest" && argv[1] === "import") {
-    runIngestImport(argv.slice(2));
+    await runIngestImport(argv.slice(2));
     return;
   }
   if (argv[0] === "ingest") {
@@ -823,7 +817,7 @@ async function main(): Promise<void> {
     return;
   }
   if (argv[0] === "memory") {
-    runMemory(argv.slice(1));
+    await runMemory(argv.slice(1));
     return;
   }
   if (argv[0] === "init") {
@@ -835,7 +829,7 @@ async function main(): Promise<void> {
     return;
   }
   if (argv[0] === "threads") {
-    runThreads(argv.slice(1));
+    await runThreads(argv.slice(1));
     return;
   }
   if (argv[0] === "connect") {

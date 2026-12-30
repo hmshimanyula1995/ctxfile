@@ -698,7 +698,34 @@ describe("the lists in the terminal", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it("show a memory from an older version or another computer without what could change the screen", () => {
+  it("approve only what the user saw and said yes to", async () => {
+    const { cacheDir, root } = loadConfig({ root: dir });
+    const store = new IngestStore(path.join(cacheDir, "ingest.db"));
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    const add = (text: string) => store.memory.import(root, memInput({ scope: "project", entries: [{ category: "instruction", text, origin: "stored", verbatim: false, date: null }] }));
+    const active = () => store.memory.list(root, { scope: "project", status: "active" }).map(({ text }) => text);
+    try {
+      add("Use tabs.");
+      add("Never push.");
+      const confirm = vi.fn((_question: string) => Promise.resolve(false));
+      await runMemory(["approve", "--all", "--root", dir], { confirm });
+      expect(said.mock.calls.join("\n")).toMatch(/Use tabs\.[\s\S]*Never push\./);
+      expect(active()).toEqual([]);
+      confirm.mockImplementation(() => {
+        add("Planted while the question was open.");
+        return Promise.resolve(true);
+      });
+      await runMemory(["approve", "--all", "--root", dir], { confirm });
+      expect(active()).toEqual(["Use tabs.", "Never push."]);
+      confirm.mockClear();
+      await runMemory(["approve", "9999", "--root", dir], { confirm });
+      expect(confirm).not.toHaveBeenCalled();
+    } finally {
+      store.close();
+    }
+  });
+
+  it("show a memory from an older version or another computer without what could change the screen", async () => {
     const { cacheDir, root } = loadConfig({ root: dir });
     const store = new IngestStore(path.join(cacheDir, "ingest.db"));
     store.memory.import(root, memInput({ scope: "project", entries: [{ category: "instruction", text: "Use tabs.", origin: "stored", verbatim: false, date: null }] }));
@@ -706,7 +733,7 @@ describe("the lists in the terminal", () => {
     const db = new Database(path.join(cacheDir, "ingest.db"));
     db.prepare("UPDATE memories SET text = ?, sources = ? WHERE root = ?").run("Use tabs.\u001b[8m And more.\u200b", JSON.stringify(["claude\u001b[2J"]), root);
     db.close();
-    runMemory(["list", "--pending", "--root", dir]);
+    await runMemory(["list", "--pending", "--root", dir]);
     expect(printed).toContain("Use tabs.[8m And more.");
     expect(printed).toContain("(claude[2J)");
     expect(printed).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u200b]/);

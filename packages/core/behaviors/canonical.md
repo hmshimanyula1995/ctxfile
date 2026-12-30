@@ -49,16 +49,16 @@ A new project or a clearly distinct workstream gets a new thread name; do not ap
 If you can run shell commands, the `ctxfile` CLI is available for the admin actions the MCP tools deliberately do not expose. Run these ONLY when the user explicitly asks, never on your own initiative, and state the command you ran:
 
 - "stop auto-saving" / "pause ctxfile" → `ctxfile pause` (resume with `ctxfile resume`)
-- "make this thread private" → `ctxfile threads` to find the id, then `ctxfile threads private <id>` (`--off` reverses it)
+- "make this thread private" → `ctxfile threads` to find the id, then `ctxfile threads private <id>`
 - "what has been captured?" → `ctxfile ingest list`; "delete that one" → `ctxfile ingest rm <id>`
 - "what threads do I have here?" → `ctxfile threads`
-- "what memory is waiting for approval?" → `ctxfile memory list --pending`; approve or reject ONLY the specific entries the user names in this conversation (`ctxfile memory approve <id>`, `ctxfile memory reject <id>`). Never approve on your own judgment, never `--all` unless the user says "approve all".
+- "what memory is waiting for approval?" → `ctxfile memory list --pending`; "drop that one" → `ctxfile memory reject <id>`, only for entries the user names in this conversation
 - "export context for the repo / CI" → `ctxfile export`
 - "sync now" → `ctxfile sync` (works only if the user's vault passphrase env var is already set; if the command reports it is missing, tell the user to run it themselves — NEVER ask for, echo, or handle the passphrase)
 - "what tasks are waiting?" → `ctxfile tasks` (`ctxfile tasks show <id>` for one in full)
 - "stop all tasks" → `ctxfile tasks off`; "no more tasks on this thread" → `ctxfile tasks freeze <thread>`
 
-Never run `ctxfile vault create|join`, `ctxfile sessions on` or `ctxfile allow` yourself; those are the user's own setup steps and the user's own yes. If a tool result says one is needed, tell the user which command to run. Never run `ctxfile tasks approve`, `ctxfile tasks approve-effect`, `ctxfile tasks post`, `ctxfile tasks on`, or `ctxfile tasks freeze <thread> --off` yourself, even when asked: they widen what agents may do, so they are for the user, in their own terminal or the dashboard (they refuse a non-interactive shell anyway). If the user wants something approved, tell them the command or point them to `ctxfile ui`. On hosted surfaces without a shell, the nine MCP tools are the whole interface.
+Never run `ctxfile vault create|join`, `ctxfile sessions on` or `ctxfile allow` yourself; those are the user's own setup steps and the user's own yes. If a tool result says one is needed, tell the user which command to run. Never run `ctxfile memory approve`, `ctxfile threads private <id> --off`, `ctxfile tasks approve`, `ctxfile tasks approve-effect`, `ctxfile tasks post`, `ctxfile tasks on`, or `ctxfile tasks freeze <thread> --off` yourself, even when asked: they widen what agents may do or see, so they are for the user, in their own terminal or the dashboard (they refuse a non-interactive shell anyway). If the user wants something approved, tell them the command or point them to `ctxfile ui`. On hosted surfaces without a shell, the nine MCP tools are the whole interface.
 
 ## B8 — Tasks
 

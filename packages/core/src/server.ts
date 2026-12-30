@@ -1054,6 +1054,7 @@ export async function startHttpServer(
         return;
       }
     }
+    const hosts = ["127.0.0.1", "localhost", "[::1]"].map((name) => `${name}:${boundPort}`);
     // New session: its own transport + McpServer over the shared runtime.
     const entry: SessionEntry = {
       transport: new StreamableHTTPServerTransport({
@@ -1067,7 +1068,9 @@ export async function startHttpServer(
         // Without bearer auth (loopback dev) the Host allowlist is the wall
         // against DNS-rebinding; with tokens, auth already is.
         enableDnsRebindingProtection: options.tokens.length === 0,
-        allowedHosts: [`127.0.0.1:${boundPort}`, `localhost:${boundPort}`, `[::1]:${boundPort}`],
+        allowedHosts: hosts,
+        // A page from the web can send some requests without the browser asking first. Programs name no origin.
+        allowedOrigins: hosts.map((name) => `http://${name}`),
       }),
       server: createServerForRuntime(config, runtime, {
         scopes: auth.token?.scopes ?? undefined,
