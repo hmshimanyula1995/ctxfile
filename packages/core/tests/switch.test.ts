@@ -493,15 +493,18 @@ describe("ctxfile switch", () => {
     it("asks all of them the same, read-only, and shows who said what", async () => {
       const { code, asked, printed } = await ask(["codex,claude", "is", "this safe?"]);
       expect(code).toBe(0);
-      expect(asked.map(({ bin, cwd }) => [bin, cwd])).toEqual([["codex", root], ["claude", root]]);
+      expect(asked.map(({ bin }) => bin)).toEqual(["codex", "claude"]);
+      expect(asked[1]!.cwd).toBe(root);
+      // Codex can't keep files closed on Windows the way it does elsewhere, so there it doesn't get the project.
+      expect(asked[0]!.cwd === root).toBe(process.platform !== "win32");
       expect(asked[0]!.args).toEqual(expect.arrayContaining(["--ignore-user-config", "default_permissions='ctxfile'"]));
       expect(asked[0]!.args.join(" ")).toContain("'**/.[eE][nN][vV]*'='deny'");
       expect(asked[0]!.args.join(" ")).toContain("'**/.[aA][iI][dD][eE][rR].*'='deny'");
       expect(asked[1]!.args.join(" ")).toMatch(/--safe-mode --strict-mcp-config --tools Read,Grep,Glob --disallowedTools Read\(\*\*\/\.\[eE\]\[nN\]\[vV\]\*\)/);
       // cmd.exe would take these for its own.
       for (const { args } of asked) expect(args.join("")).not.toMatch(/["%]/);
-      expect(asked[0]!.question).toBe(asked[1]!.question);
-      expect(asked[0]!.question).toMatch(/The question:\nis this safe\?\n$/);
+      if (process.platform !== "win32") expect(asked[0]!.question).toBe(asked[1]!.question);
+      for (const { question } of asked) expect(question).toMatch(/The question:\nis this safe\?\n$/);
       expect(asked[0]!.args.join(" ")).not.toContain("safe");
       expect(printed).toBe("## Codex\n\ncodex says yes\n\n## Claude Code\n\nclaude says yes\n\n");
     });
