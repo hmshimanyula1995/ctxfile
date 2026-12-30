@@ -279,21 +279,27 @@ export class IngestStore {
   constructor(dbPath: string) {
     mkdirSync(path.dirname(dbPath), { recursive: true });
     this.db = new Database(dbPath);
-    this.db.pragma("journal_mode = WAL");
-    // Several MCP processes (one per harness) can share this file; a writer
-    // waits briefly for another's transaction instead of failing at once.
-    this.db.pragma("busy_timeout = 5000");
-    const { memory, tasks } = setUp(this.db, () => {
-      this.migrate();
-      const stores = {
-        memory: new MemoryStore(this.db),
-        tasks: new TaskStore(this.db, (root, title, now) => this.ensureThread(root, title, now)),
-      };
-      this.mergeTwins();
-      return stores;
-    });
-    this.memory = memory;
-    this.tasks = tasks;
+    try {
+      this.db.pragma("journal_mode = WAL");
+      // Several MCP processes (one per harness) can share this file; a writer
+      // waits briefly for another's transaction instead of failing at once.
+      this.db.pragma("busy_timeout = 5000");
+      const { memory, tasks } = setUp(this.db, () => {
+        this.migrate();
+        const stores = {
+          memory: new MemoryStore(this.db),
+          tasks: new TaskStore(this.db, (root, title, now) => this.ensureThread(root, title, now)),
+        };
+        this.mergeTwins();
+        return stores;
+      });
+      this.memory = memory;
+      this.tasks = tasks;
+    } catch (error) {
+      // Nobody else can close it, and Windows keeps an open file from being repaired or removed.
+      this.db.close();
+      throw error;
+    }
   }
 
   /** Older builds could store a title twice, when only the case of a letter

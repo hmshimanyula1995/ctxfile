@@ -388,7 +388,7 @@ export function createServerForRuntime(
     try {
       // When it can't be told what is private, this fails, and nothing is given.
       const hidden = new Set(ingest?.privateSessionIds(config.root));
-      handoff = await newestHandoff(config, [from], { maxTokens: HANDOVER_TOKENS, hidden });
+      handoff = await newestHandoff(config, [from], { maxTokens: HANDOVER_TOKENS, hidden, homedir: options.local?.homedir });
     } catch (error) {
       if (error instanceof UserError) return fail(error.message);
       console.error(`ctxfile: could not read the chats in ${tool}: ${error instanceof Error ? error.message : String(error)}`);

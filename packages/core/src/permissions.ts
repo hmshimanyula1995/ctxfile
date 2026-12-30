@@ -62,6 +62,12 @@ function read(homedir: string): PermissionsFile {
   };
 }
 
+/** Whether the user ever said, for this project or for all of them, which tools' chats may be read. */
+export function hasSessionChoice(root: string, homedir: string = os.homedir()): boolean {
+  const file = read(homedir);
+  return storedIn(file, root).sessions !== undefined || file.everywhere.sessions !== undefined;
+}
+
 const PATIENCE_MS = 5_000;
 
 /** Changes what is kept, always starting from what is there now: more than one ctxfile can be at it. */

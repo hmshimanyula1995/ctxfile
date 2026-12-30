@@ -35,7 +35,7 @@ See `CONTRIBUTING.md` for the contributor workflow.
 - Local run: `node packages/core/dist/cli.js --root <dir>` (stdio); `ctxfile ui` (dashboard)
 - Connect clients: `ctxfile connect [<client>...|--all|--print <client>] [--project|--global] [--dry-run]` (client registry in `packages/core/src/connect.ts`; agent-readable steps at `apps/web/public/setup.md`)
 - Tasks: `ctxfile tasks [show|post|approve|reject|cancel|approve-effect|deny-effect|freeze|off|on|status]` (approvals, posting, `on`, and `freeze --off` need an interactive terminal; agents never run them)
-- Switch agents: `ctxfile switch <claude|codex|gemini|opencode> ["message"] [--from <tool>] [--print]` (`packages/core/src/cli-switch.ts`; asks before it reads a tool's chats that `sessions on` doesn't cover)
+- Switch agents: `ctxfile switch <claude|codex|gemini|opencode> ["message"] [--worktree] [--from <tool>] [--print]`; ask others without switching: `ctxfile ask <agent>[,<agent>...] "question"` (`cli-ask.ts`; both start the programs in `agent-programs.ts`) (`packages/core/src/cli-switch.ts`; asks before it reads a tool's chats that `sessions on` doesn't cover)
 - Consent (only the user, in an interactive terminal; agents never run them): `ctxfile sessions on|off`, `ctxfile allow`. `ctxfile cleanup` removes the former paid version's files
 - Mac and phone apps: see `clients/mac/README.md`; they use the core in this repository, so build that first
 - Sync vault: `ctxfile vault create|join|recover|status|delete`, `ctxfile sync` (passphrase via `CTXFILE_VAULT_PASSPHRASE`, recovery code via `CTXFILE_VAULT_RECOVERY_CODE`, the relay operator's invite via `CTXFILE_VAULT_INVITE`; never on argv)

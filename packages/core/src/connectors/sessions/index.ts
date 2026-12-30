@@ -1,6 +1,8 @@
+import os from "node:os";
 import { SESSION_SOURCES, sessionSources, type SessionSource } from "../../permissions.js";
 import type { ResolvedConfig } from "../../config.js";
-import { estimateTokens, TokenBudget } from "../../engine/tokens.js";
+import { estimateTokens, TokenBudget, truncateToTokens } from "../../engine/tokens.js";
+import { keptHandover, type KeptHandover } from "../../kept-handovers.js";
 import type { SessionDigest } from "../../engine/types.js";
 import type { Connector } from "../types.js";
 import { createAiderConnector } from "./aider.js";
@@ -71,39 +73,72 @@ export interface Handoff extends SessionDigest {
   tool: SessionSource;
   /** What the user asked first, as text nobody has cleaned up. */
   opening: string;
+  /** The chat this one took over with 'ctxfile switch'. */
+  before: KeptHandover | null;
 }
+
+export interface HandoffOptions {
+  maxTokens: number;
+  /** The sessions of private threads, which are given to nobody. */
+  hidden: ReadonlySet<string>;
+  homedir?: string;
+}
+
+/** How the questions of 'ctxfile ask' begin. They aren't chats the user had. */
+export const QUESTION = "A question from ctxfile ask.";
+
+/** Of the room for a chat, what the one before it may take. */
+const SHARE_BEFORE = 1 / 3;
+/** How many chats in a tool may turn out to be no use before it's given up. */
+const SPARE = 5;
 
 const lastActive = ({ lastActiveAt }: SessionDigest): number => Date.parse(lastActiveAt ?? "") || 0;
 
 /**
  * The newest chat about this project in any of these tools, as text for the
- * agent that takes it over. The caller made sure that the user allows it, and
- * names the sessions of private threads, which are given to nobody. One tool
- * that can't be read doesn't hide the others.
+ * agent that takes it over. The caller made sure that the user allows it. One
+ * tool that can't be read doesn't hide the others.
  */
 export async function newestHandoff(
   config: ResolvedConfig,
   tools: readonly SessionSource[],
-  { maxTokens, hidden }: { maxTokens: number; hidden: ReadonlySet<string> }
+  { maxTokens, hidden, homedir = os.homedir() }: HandoffOptions
 ): Promise<Handoff | null> {
   const found: Handoff[] = [];
   const failures: unknown[] = [];
   for (const tool of tools) {
-    const openings = new Map<string, string>();
+    const chats = new Map<string, Pick<Handoff, "opening" | "before">>();
     const digest = (turns: Turn[], room: number): string => {
-      const text = buildHandoff(turns, room);
-      openings.set(text, turns[0]?.text ?? "");
+      const [first, ...later] = turns;
+      const kept = first ? keptHandover(homedir, first.text) : null;
+      // It began by reading a file; what the user asked for is what stood in there.
+      const text = first && kept
+        ? buildHandoff([{ ...first, text: kept.request }, ...later], Math.floor(room * (1 - SHARE_BEFORE)))
+        : buildHandoff(turns, room);
+      const before = kept && !kept.sessions.some((id) => hidden.has(id)) ? kept : null;
+      chats.set(text, { opening: before?.title ?? kept?.request ?? first?.text ?? "", before });
       return text;
     };
     try {
-      const connector = CREATE[tool]({ maxSessions: hidden.size + 1, maxTokensPerSession: maxTokens, digest });
+      const connector = CREATE[tool]({ maxSessions: hidden.size + SPARE, maxTokensPerSession: maxTokens, digest });
       if (!connector.isEnabled(config)) continue;
       const { sessions = [] } = await connector.snapshot({ config, budget: new TokenBudget(maxTokens) });
-      found.push(...sessions.filter(({ sessionId }) => !hidden.has(sessionId)).map((session) => ({ ...session, tool, opening: openings.get(session.digest) ?? "" })));
+      for (const session of sessions) {
+        const chat = chats.get(session.digest);
+        if (chat && !hidden.has(session.sessionId) && !chat.opening.startsWith(QUESTION)) found.push({ ...session, tool, ...chat });
+      }
     } catch (error) {
       failures.push(error);
     }
   }
   if (found.length === 0 && failures.length > 0) throw failures[0];
-  return found.sort((a, b) => lastActive(b) - lastActive(a))[0] ?? null;
+  const newest = found.sort((a, b) => lastActive(b) - lastActive(a))[0];
+  if (!newest) return null;
+  const { before } = newest;
+  return before ? { ...newest, before: { ...before, chat: truncateToTokens(before.chat, Math.floor(maxTokens * SHARE_BEFORE)).text } } : newest;
+}
+
+/** Tools that have chats on this computer, as far as can be told without reading any. */
+export function toolsWithChats(config: ResolvedConfig): SessionSource[] {
+  return SESSION_SOURCES.filter((tool) => CREATE[tool]().isEnabled(config));
 }

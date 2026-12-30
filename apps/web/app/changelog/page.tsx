@@ -39,6 +39,21 @@ export default function Changelog() {
                   Your chats in other tools stay closed until you allow them. <code>switch</code> can also ask for
                   a single time.
                 </li>
+                <li>
+                  Switch as often as you like: the next agent still learns how the work began.
+                </li>
+                <li>
+                  <code>--worktree</code> gives the agent a folder and a branch of its own, with your uncommitted
+                  changes, so two agents can work at the same time.
+                </li>
+                <li>
+                  <code>ctxfile ask codex,gemini &quot;is this safe?&quot;</code> puts one question to several
+                  agents at once and prints their answers. They run in their read-only modes.
+                </li>
+                <li>
+                  <code>ctxfile connect</code> asks once whether the agents you connect may see the chats you
+                  already had about the project.
+                </li>
               </ul>
             </div>
           </article>

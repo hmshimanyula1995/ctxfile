@@ -16,7 +16,7 @@ export default function Cli() {
       topic="terminal"
       summary={
         <>
-          Run <code>ctxfile --version</code> before following this reference. The default command starts the stdio MCP server. Guided setup and task commands require 0.7.0 or later, and the demo 0.7.2. The <code>sessions</code>, <code>allow</code> and <code>cleanup</code> commands require 0.8.0, and <code>switch</code> the release after it. The Mac app bundles its own copy.
+          Run <code>ctxfile --version</code> before following this reference. The default command starts the stdio MCP server. Guided setup and task commands require 0.7.0 or later, and the demo 0.7.2. The <code>sessions</code>, <code>allow</code> and <code>cleanup</code> commands require 0.8.0, and <code>switch</code> and <code>ask</code> the release after it. The Mac app bundles its own copy.
         </>
       }
     >
@@ -37,6 +37,7 @@ export default function Cli() {
       <pre><code>{`ctxfile switch codex
 ctxfile switch claude "write the missing tests"
 ctxfile switch gemini --from codex
+ctxfile switch codex --worktree "try it with a cache"
 ctxfile switch --print "review this"    # to paste into any other tool`}</code></pre>
       <p>
         Opens Claude Code, Codex, Gemini CLI or OpenCode in this folder with your newest chat about the project
@@ -60,9 +61,36 @@ ctxfile switch --print "review this"    # to paste into any other tool`}</code><
           A chat that belongs to a <Link href="/docs/threads">private thread</Link> is never taken along.
         </li>
         <li>
-          The agent gets the chat in a file only you can read, which is removed when you leave the agent. The agent
-          sends what it reads to its model provider, as with any file.
+          The agent gets the chat in a file under <code>~/.ctxfile/switch</code> that only you can read. It is kept
+          for a week, so that the next agent still learns how it all began when you switch again. The agent sends
+          what it reads to its model provider, as with any file.
         </li>
+        <li>
+          <code>--worktree</code> gives the agent a folder and a branch of its own next to the project, with your
+          uncommitted changes copied into it, so both agents can go on at once. Files git doesn&apos;t know or
+          ignores are not copied. Afterwards ctxfile shows how to merge the branch or remove the folder.
+        </li>
+      </ul>
+
+      <h2 id="ask">ctxfile ask</h2>
+      <pre><code>{`ctxfile ask codex "is the retry logic safe?"
+ctxfile ask codex,gemini,claude "what would you test first?"
+ctxfile ask gemini "do you agree with this plan?" --chat`}</code></pre>
+      <p>
+        Puts one question to Claude Code, Codex, Gemini CLI or OpenCode, or to several at the same time, and prints
+        each answer. They use your own logins and look at the project by themselves. ctxfile starts them in the
+        read-only mode each of them offers, so they answer without changing your files.
+      </p>
+      <ul>
+        <li>
+          <code>--chat</code> gives them your newest chat about the project too, and <code>--from</code> the one from
+          a certain tool. The same consent applies as for <code>switch</code>.
+        </li>
+        <li>
+          Your agent can run it as well: &ldquo;Ask Codex with ctxfile ask whether this migration is safe.&rdquo; An
+          agent that was asked can&apos;t ask others in turn.
+        </li>
+        <li>The exit code is 0 only when all of them answered.</li>
       </ul>
 
       <h2>ctxfile connect</h2>
@@ -73,7 +101,8 @@ ctxfile connect --print cursor`}</code></pre>
       <p>
         List detected clients, preview registration, connect selected tools or print a snippet.
         The default is user scope. Use <code>--project</code> where supported. See{" "}
-        <Link href="/docs/clients">client setup</Link> for manual options.
+        <Link href="/docs/clients">client setup</Link> for manual options. When there may be chats about this
+        project in your other tools already, it asks once whether the connected agents may see them.
       </p>
 
       <h2>ctxfile init / pause / resume</h2>

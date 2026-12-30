@@ -5,12 +5,14 @@ import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { offerChats } from "../src/cli-connect.js";
+import { parseAskArgs, runAsk } from "../src/cli-ask.js";
 import { parseSwitchArgs, runSwitch, type SwitchDeps } from "../src/cli-switch.js";
 import { loadConfig } from "../src/config.js";
 import { encodeProjectPath } from "../src/connectors/sessions/claudeCode.js";
 import { buildHandoff, type Turn } from "../src/connectors/sessions/digest.js";
 import { estimateTokens } from "../src/engine/tokens.js";
-import { changeSessionSources, setSessionSources } from "../src/permissions.js";
+import { changeSessionSources, sessionSources, setSessionSources } from "../src/permissions.js";
 import { createRuntime, type Runtime } from "../src/runtime.js";
 import { createServerForRuntime } from "../src/server.js";
 import { ingestInputSchema } from "../src/ingest.js";
@@ -130,7 +132,7 @@ describe("ctxfile switch", () => {
     return { code, launched, printed };
   }
 
-  it("opens the agent in the project with the chat and the user's message, and leaves nothing behind", async () => {
+  it("opens the agent in the project with the chat and the user's message", async () => {
     setSessionSources(root, ["claude-code", "codex"], home);
     claudeChat(["Add retries to checkout", `Done, with ${SECRET}`]);
     codexChat("an older chat in the tool that is opened");
@@ -143,17 +145,14 @@ describe("ctxfile switch", () => {
     // Other users of the computer can see a program's arguments.
     expect(launched!.args.join(" ")).not.toMatch(/retries|tests/);
     expect(said.join("\n")).toContain('going on in Codex with "Add retries to checkout" from Claude Code (2 messages)');
-    expect(readdirSync(path.join(home, ".ctxfile", "switch"))).toEqual([]);
   });
 
-  it("lets Claude Code read the file, and removes it when the agent can't start", async () => {
+  it("lets Claude Code read the file", async () => {
     setSessionSources(root, ["codex"], home);
     codexChat("Fix the clock");
     const { launched } = await run(["claude"]);
     expect(launched!.args.slice(1)).toEqual(["--add-dir", path.dirname(launched!.file)]);
     expect(launched!.text).toContain("Then wait for the user.");
-    await expect(run(["claude"], { launch: () => Promise.reject(new Error("not installed")) })).rejects.toThrow("not installed");
-    expect(readdirSync(path.join(home, ".ctxfile", "switch"))).toEqual([]);
   });
 
   it("takes the newest chat of all tools, or the one from the tool that was named", async () => {
@@ -214,15 +213,145 @@ describe("ctxfile switch", () => {
     expect((await run(["--print"])).printed).toMatch(/Branch: feature\nUncommitted changes in 1 file:\n {2}checkout\.ts/);
   });
 
-  it("clears away what a run that was killed left a day ago", async () => {
+  it("clears away what it kept for longer than a week", async () => {
     setSessionSources(root, ["claude-code"], home);
     claudeChat(["hello"]);
     const base = path.join(home, ".ctxfile", "switch");
     for (const name of ["chat-old", "chat-new"]) mkdirSync(path.join(base, name), { recursive: true });
-    const old = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+    const old = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
     utimesSync(path.join(base, "chat-old"), old, old);
     await run(["codex"]);
-    expect(readdirSync(base)).toEqual(["chat-new"]);
+    expect(readdirSync(base)).toContain("chat-new");
+    expect(readdirSync(base)).toHaveLength(2);
+    expect(readdirSync(base)).not.toContain("chat-old");
+  });
+
+  /** The chat that Codex keeps after it was opened with this message. */
+  const answered = (launched: Launched, reply: string): void => {
+    const at = "2026-12-30T12:00:00.000Z";
+    const folder = path.join(home, ".codex", "sessions", "2026", "12", "30");
+    mkdirSync(folder, { recursive: true });
+    const said = (role: string, text: string) => ({ type: "response_item", timestamp: at, payload: { type: "message", role, content: [{ type: role === "user" ? "input_text" : "output_text", text }] } });
+    const lines = [{ type: "session_meta", payload: { id: "c2", cwd: root } }, said("user", launched.args[0]!), said("assistant", reply)];
+    writeFileSync(path.join(folder, "rollout-2.jsonl"), `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);
+  };
+
+  it("keeps the beginning when the work goes from one agent to the next and back", async () => {
+    setSessionSources(root, ["claude-code", "codex"], home);
+    claudeChat(["Add retries to checkout", "Three retries are in."]);
+    const first = await run(["codex", "write the timeout test"]);
+    answered(first.launched!, "The test is in checkout.test.ts.");
+    const back = await run(["claude", "review it"]);
+    const text = back.launched!.text;
+    for (const part of ["Add retries to checkout", "Three retries are in.", "write the timeout test", "The test is in checkout.test.ts."]) expect(text).toContain(part);
+    expect(text).not.toContain("handover.md");
+    expect(text.indexOf("Add retries")).toBeLessThan(text.indexOf("write the timeout test"));
+    expect(said.join("\n")).toContain('in Claude Code with "Add retries to checkout" from Codex');
+    // What became private in between doesn't come back by way of the chat that followed it.
+    makePrivate("s1");
+    const { printed } = await run(["--print", "--from", "codex"]);
+    expect(printed).toContain("write the timeout test");
+    expect(printed).not.toMatch(/Three retries|Add retries/);
+  });
+
+  it("gives an agent a folder and a branch of its own, with the changes that aren't committed, and leaves the project alone", async () => {
+    setSessionSources(root, ["claude-code"], home);
+    claudeChat(["Add retries"]);
+    await expect(run(["codex", "--worktree"])).rejects.toThrow(/at least one commit/);
+    const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    git(root, "init", "-b", "main");
+    writeFileSync(path.join(root, "checkout.ts"), "one\n");
+    git(root, "add", ".");
+    git(root, "commit", "-m", "start");
+    writeFileSync(path.join(root, "checkout.ts"), "two\n");
+    writeFileSync(path.join(root, "new.ts"), "new\n");
+    const before = [git(root, "status", "--porcelain"), git(root, "stash", "list")];
+    const { launched } = await run(["codex", "--worktree", "try a cache"]);
+    const folder = path.join(home, "work", "app-codex-1");
+    expect(launched!.cwd).toBe(folder);
+    expect(readFileSync(path.join(folder, "checkout.ts"), "utf8").trim()).toBe("two");
+    expect(git(folder, "branch", "--show-current").trim()).toBe("ctxfile/codex-1");
+    expect([git(root, "status", "--porcelain"), git(root, "stash", "list")]).toEqual(before);
+    expect(launched!.text).toContain("Branch: ctxfile/codex-1");
+    expect(launched!.text).toContain("1 new file that git doesn't know is missing there.");
+    expect(said.join("\n")).toContain("git merge ctxfile/codex-1");
+    expect((await run(["codex", "--worktree"])).launched!.cwd).toBe(path.join(home, "work", "app-codex-2"));
+    expect(() => parseSwitchArgs(["--print", "--worktree"])).toThrow(/doesn't go with --print/);
+  });
+
+  describe("ctxfile ask", () => {
+    type Ask = NonNullable<Parameters<typeof runAsk>[1]>;
+    async function ask(argv: string[], deps: Ask = {}) {
+      const asked: { bin: string; args: string[]; question: string; cwd: string }[] = [];
+      let printed = "";
+      const code = await runAsk([...argv, "--root", root], {
+        homedir: home,
+        interactive: true,
+        env: {},
+        confirm: () => Promise.reject(new Error("asked the user")),
+        ask: async (bin, args, question, cwd) => (asked.push({ bin, args, question, cwd }), `${bin} says yes`),
+        print: (text) => (printed += text),
+        out: (text) => said.push(text),
+        ...deps,
+      });
+      return { code, asked, printed };
+    }
+
+    it("asks all of them the same, read-only, and shows who said what", async () => {
+      const { code, asked, printed } = await ask(["codex,claude", "is", "this safe?"]);
+      expect(code).toBe(0);
+      expect(asked.map(({ bin, cwd }) => [bin, cwd])).toEqual([["codex", root], ["claude", root]]);
+      expect(asked[0]!.args).toContain("read-only");
+      expect(asked[1]!.args.join(" ")).toContain("--tools Read,Grep,Glob");
+      expect(asked[0]!.question).toBe(asked[1]!.question);
+      expect(asked[0]!.question).toMatch(/The question:\nis this safe\?\n$/);
+      expect(asked[0]!.args.join(" ")).not.toContain("safe");
+      expect(printed).toBe("## Codex\n\ncodex says yes\n\n## Claude Code\n\nclaude says yes\n\n");
+    });
+
+    it("still shows the answers there are when one agent fails, and says so with its exit code", async () => {
+      const { code, printed } = await ask(["codex,gemini", "ok?"], { ask: async (bin) => (bin === "codex" ? Promise.reject(new Error("not signed in")) : "fine") });
+      expect(code).toBe(1);
+      expect(printed).toBe("## Gemini CLI\n\nfine\n\n");
+      expect(said.join("\n")).toContain("no answer from Codex: not signed in");
+    });
+
+    it("gives them the chat only when told to, and only with the user's yes", async () => {
+      claudeChat(["the velvet plan"]);
+      expect((await ask(["codex", "ok?"])).asked[0]!.question).not.toContain("velvet");
+      expect((await ask(["codex", "ok?", "--chat"], { confirm: async () => false })).asked).toEqual([]);
+      await expect(ask(["codex", "ok?", "--chat"], { interactive: false })).rejects.toThrow("ctxfile sessions on");
+      setSessionSources(root, ["claude-code"], home);
+      expect((await ask(["codex", "ok?", "--from", "claude"], { interactive: false })).asked[0]!.question).toContain("the velvet plan");
+    });
+
+    it("isn't asked by an agent that was asked, needs a question, and doesn't take its own questions for chats", async () => {
+      await expect(ask(["codex", "ok?"], { env: { CTXFILE_ASKED: "1" } })).rejects.toThrow(/without asking other agents/);
+      await expect(ask(["codex"])).rejects.toThrow(/whom to ask/);
+      await expect(ask(["cursor", "ok?"])).rejects.toThrow(/can't ask Cursor/);
+      expect(parseAskArgs(["codex,codex", "ok?"]).agents).toEqual(["codex"]);
+      setSessionSources(root, ["claude-code", "codex"], home);
+      claudeChat(["a real chat"]);
+      codexChat((await ask(["codex", "ok?"])).asked[0]!.question);
+      expect((await run(["--print"])).printed).toContain("a real chat");
+    });
+  });
+
+  it("offers at setup to open the chats that are there, once, and keeps the answer", async () => {
+    const questions: string[] = [];
+    const answer = (yes: boolean) => async (question: string) => (questions.push(question), yes);
+    await offerChats(root, { homedir: home, confirm: answer(true) });
+    expect(questions).toEqual([]);
+    claudeChat(["hello"]);
+    await offerChats(root, { homedir: home, confirm: answer(false) });
+    await offerChats(root, { homedir: home, confirm: answer(true) });
+    expect(questions).toHaveLength(1);
+    expect(sessionSources(root, home)).toEqual([]);
+    const other = path.join(home, "work", "other");
+    mkdirSync(other);
+    claudeChat(["hello"], { cwd: other });
+    await offerChats(other, { homedir: home, confirm: answer(true) });
+    expect(sessionSources(other, home)).toEqual(["claude-code"]);
   });
 
   /** Saves a session of this tool to a thread, and makes the thread private. */

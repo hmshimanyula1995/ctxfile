@@ -42,6 +42,7 @@ import { runDemo, type DemoCall } from "./cli-demo.js";
 import { forgetConsent, pauseCapture, remainingPause, resumeCapture, setConsent } from "./switches.js";
 import { runExport } from "./cli-export.js";
 import { CONNECT_USAGE, runConnect } from "./cli-connect.js";
+import { ASK_USAGE, runAsk } from "./cli-ask.js";
 import { runSwitch, SWITCH_USAGE } from "./cli-switch.js";
 import { generateToken } from "./ui/security.js";
 import { createUiServer, DEFAULT_UI_PORT, listenOnAvailablePort } from "./ui/server.js";
@@ -51,7 +52,8 @@ const USAGE = `ctxfile v${VERSION} — local-first MCP context server (stdio)
 
 Usage: ctxfile [options]
        ctxfile demo          Try a sample handoff with two simulated clients
-       ctxfile switch <agent> [<message>] [--from <tool>] [--print] [--tokens <n>]
+       ctxfile switch <agent> [<message>] [--worktree] [--from <tool>] [--print] [--tokens <n>]
+       ctxfile ask <agent>[,<agent>...] <question> [--chat] [--from <tool>]
        ctxfile connect [<client>...|--all|--print <client>] [options]
        ctxfile init [--yes|--no-auto|--uninstall|--print <harness>] [options]
        ctxfile pause | resume
@@ -76,6 +78,7 @@ Options:
   --help            Print this help and exit
 
 ${SWITCH_USAGE}
+${ASK_USAGE}
 serve options (the HTTP door: same tools over Streamable HTTP):
   --port <n>        Port to listen on (default: 4949, or serve.port in .ctxfile.json)
   --host <h>        Bind address (default: 127.0.0.1; non-loopback requires serve.tokens)
@@ -781,6 +784,10 @@ async function main(): Promise<void> {
   }
   if (argv[0] === "switch") {
     process.exitCode = await runSwitch(argv.slice(1));
+    return;
+  }
+  if (argv[0] === "ask") {
+    process.exitCode = await runAsk(argv.slice(1));
     return;
   }
   if (argv[0] === "sessions") {

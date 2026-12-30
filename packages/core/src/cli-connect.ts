@@ -1,5 +1,10 @@
 import os from "node:os";
 import path from "node:path";
+import { loadConfig } from "./config.js";
+import { toolsWithChats } from "./connectors/sessions/index.js";
+import { TOOL_NAMES } from "./handover.js";
+import { changeSessionSources, hasSessionChoice } from "./permissions.js";
+import { confirmOnTerminal } from "./cli-tasks.js";
 import {
   CLIENTS,
   connectClient,
@@ -149,4 +154,18 @@ export async function runConnect(argv: string[]): Promise<void> {
     ].join("\n"));
   }
   if (failed > 0) process.exitCode = 1;
+  if (!flags.dryRun && registered > 0 && process.stdin.isTTY && process.stderr.isTTY) await offerChats(ctx.root);
+}
+
+/** Asks once whether agents may see the chats that are already there, so that they don't start from nothing.
+    Whoever answered before, either way, isn't asked again. */
+export async function offerChats(root: string, { homedir, confirm = confirmOnTerminal }: { homedir?: string; confirm?: (question: string) => Promise<boolean> } = {}): Promise<void> {
+  const config = loadConfig({ root });
+  if (hasSessionChoice(config.root, homedir)) return;
+  const tools = toolsWithChats(config);
+  if (tools.length === 0) return;
+  console.error(`\nYou may have chats about this project in ${tools.map((tool) => TOOL_NAMES[tool]).join(", ")} already.`);
+  const yes = await confirm("May the AI tools you connected see excerpts of them, with the secrets ctxfile recognizes taken out?");
+  changeSessionSources(config.root, yes ? { on: tools } : { off: tools }, homedir);
+  console.error(yes ? "ctxfile: allowed for this project. Take it back with: ctxfile sessions off" : "ctxfile: they stay closed. Change your mind with: ctxfile sessions on");
 }

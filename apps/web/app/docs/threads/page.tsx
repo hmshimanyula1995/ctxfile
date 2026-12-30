@@ -66,7 +66,8 @@ session  { ..., thread_id, continues_from }   // an ingested digest`}</pre>
         your newest chat about the project there with the current Git state. It needs{" "}
         <code>ctxfile sessions on</code> for that tool. In a terminal,{" "}
         <Link href="/docs/cli#switch">ctxfile switch</Link> does the same and opens the next agent for you. A chat
-        holds what was said; a thread holds what was decided, so save one when work goes on for longer.
+        holds what was said; a thread holds what was decided, so save one when work goes on for longer. For a second
+        opinion without switching, use <Link href="/docs/cli#ask">ctxfile ask</Link>.
       </p>
 
       <h2>The handoff package</h2>

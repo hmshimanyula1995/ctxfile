@@ -57,7 +57,12 @@ ctxfile connect claude-code codex
 ctxfile switch codex "write the missing tests"
 ```
 
-Opens Codex with the chat you just had in Claude Code, or any other tool ctxfile reads, and your Git changes. Nothing has to be saved first. It works for `claude`, `gemini` and `opencode` too, and `--print` writes the text to paste anywhere else. ctxfile asks before it reads a chat, unless you ran `ctxfile sessions on`. Requires the release after 0.8.0. [Options](https://ctxfile.dev/docs/cli#switch)
+Opens Codex with the chat you just had in Claude Code, or any other tool ctxfile reads, and your Git changes. Nothing has to be saved first. It works for `claude`, `gemini` and `opencode` too, and `--print` writes the text to paste anywhere else. ctxfile asks before it reads a chat, unless you ran `ctxfile sessions on`.
+
+- **Two agents at once:** `ctxfile switch codex --worktree "try it with a cache"` gives the second agent a folder and a branch of its own, with your uncommitted changes.
+- **A second opinion:** `ctxfile ask codex,gemini "is the retry logic safe?"` asks several agents at the same time and prints their answers. They run in their read-only modes.
+
+Requires the release after 0.8.0. [Options](https://ctxfile.dev/docs/cli#switch)
 
 ## What you get
 
@@ -174,6 +179,7 @@ ctxfile tasks [show|post|approve|reject|cancel|approve-effect|deny-effect|freeze
 ctxfile vault create|join|status|delete    # encrypted Sync vault on a relay (passphrase via env)
 ctxfile sync                               # push/pull sessions + threads through the vault
 ctxfile switch <agent> ["what to do next"] # open claude, codex, gemini or opencode with the chat you just had in another tool
+ctxfile ask <agent>[,<agent>...] "question" # ask other agents, read-only, and print their answers
 ctxfile sessions [on|off [<tool>...]]      # which tools' chats ctxfile may read (off by default)
 ctxfile allow                              # say yes to what this project's settings ask for
 ctxfile cleanup [--yes]                    # list or remove license files of the former paid version

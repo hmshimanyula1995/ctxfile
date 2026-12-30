@@ -195,6 +195,12 @@ export default function Privacy() {
         <code>~/.ctxfile/permissions.json</code>, so a project can&apos;t answer for you. There is no license
         check and no account.
       </p>
+      <p>
+        <code>ctxfile switch</code> keeps the chat it handed over for a week, under{" "}
+        <code>~/.ctxfile/switch</code>, in files only you can read. Delete that folder whenever you like.{" "}
+        <code>ctxfile ask</code> and <code>ctxfile switch</code> start other agents, which send what they read to
+        their own model providers.
+      </p>
     </Guide>
   );
 }
