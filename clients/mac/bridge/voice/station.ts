@@ -139,7 +139,7 @@ export class Station {
   ) {}
 
   /** Connects a harness to the station that will present it. */
-  static events(station: () => Station, finished: (job: Job) => void = () => undefined): HarnessEvents {
+  static events(station: () => Station, over: (job: Job) => void = () => undefined): HarnessEvents {
     return {
       changed: () => station().changed(),
       show: (screen) => station().show(screen),
@@ -148,10 +148,8 @@ export class Station {
       setUp: (on) => station().setUp(on),
       asked: (request) => station().askedFor(request),
       listen: (on) => station().listen(on),
-      finished: (job) => {
-        station().finished(job);
-        finished(job);
-      },
+      finished: (job) => station().finished(job),
+      over,
     };
   }
 

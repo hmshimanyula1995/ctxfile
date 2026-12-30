@@ -30,6 +30,19 @@ export default function Changelog() {
                 <Link href="/docs/mac#access">with your own tools and rules</Link>. An answer lists the files that
                 changed, and <strong>Undo</strong> puts them back, with or without Git.
               </p>
+              <ul>
+                <li>
+                  Agents you ask by voice keep to the same choice, and you can undo what they change too. Allow it for
+                  a project before you ask them about its files.
+                </li>
+                <li>Two agents never change the same project at once, by voice or in a typed chat.</li>
+                <li>
+                  An agent that uses your Mac asks before more buttons: wherever a form is filled in or something has
+                  a price. The question also names what it chose for you, such as who can see a post.
+                </li>
+                <li>What an agent leaves running in the background ends when you stop it.</li>
+                <li>Rules from private threads stay private when you correct them, and don’t reach the voice.</li>
+              </ul>
               <h2>Set up your agents with one click</h2>
               <p>
                 <strong>Set up</strong> in Connections installs Codex or Claude Code with the provider’s own

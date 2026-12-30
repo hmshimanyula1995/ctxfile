@@ -1,3 +1,6 @@
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentID, JobView } from "../../shared/voice.js";
 import { verdict } from "../harness/discussion.js";
@@ -7,6 +10,9 @@ import { screen, stationKit } from "./support/station.js";
 
 type Kit = ReturnType<typeof stationKit>;
 let kit: Kit;
+/** A project agents may change. */
+const folder = realpathSync(mkdtempSync(join(tmpdir(), "ctxfile-edited-")));
+process.on("exit", () => rmSync(folder, { recursive: true, force: true }));
 const waiting = new Set<number>();
 
 beforeEach(() => {
@@ -101,7 +107,7 @@ describe("a discussion", () => {
   });
 
   it("lets only the lead edit, and only once the talking is over", async () => {
-    kit.harness.settings = { ...kit.harness.settings, edits: true, root: process.cwd(), folders: [process.cwd()] };
+    kit.harness.settings = { ...kit.harness.settings, edits: true, root: folder, folders: [folder], access: { [folder]: "edit" } };
     await team({ access: "edit" });
     expect(kit.runs.map(({ run }) => run.access)).toEqual(["read", "read"]);
     expect(runOf("claude").run.task).toContain("Don’t change anything yet. Claude makes the change");
@@ -111,6 +117,7 @@ describe("a discussion", () => {
     expect(runOf("claude").run.task).toContain("only to check a claim");
     await reply("claude", "Fine\nVERDICT: AGREE");
     await reply("chatgpt", "Fine\nVERDICT: AGREE");
+    await vi.waitFor(() => expect(kit.runs).toHaveLength(5));
     expect(kit.runs.slice(4).map(({ run }) => [run.agent, run.access])).toEqual([["claude", "edit"]]);
   });
 
@@ -293,8 +300,7 @@ describe("limits that hold while agents talk", () => {
     ["turns file changes off", { edits: false }],
     ["removes the project", { folders: [] }],
   ])("changes nothing when the user %s before the lead starts", async (_, change) => {
-    const root = process.cwd();
-    kit.harness.settings = { ...kit.harness.settings, root, folders: [root], edits: true };
+    kit.harness.settings = { ...kit.harness.settings, root: folder, folders: [folder], access: { [folder]: "edit" }, edits: true };
     await team({ access: "edit", rounds: 0 });
     expect(view().access).toBe("edit");
     kit.harness.settings = { ...kit.harness.settings, ...change };

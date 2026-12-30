@@ -48,7 +48,11 @@ Only text from the linked local session returns. Browser histories, other chats,
 
 Press **⌘J** for voice mode. Choose a voice service in its settings and paste your own key, which stays in your Keychain. The service bills you for the conversation. **Practice** needs no key and answers typed requests on this Mac.
 
-Agents run through the clients you signed in to. Two switches are off until you turn them on: letting agents change files, and letting them use this Mac. On macOS 26 ctxfile can also listen for the name you give it. The Mac recognizes the name by itself, and nothing is sent before it hears it.
+Agents run through the clients you signed in to. How far they go in a project is up to the menu next to it, as in a typed chat, and **Full agent** counts as **Change files** here. What an agent changed is listed in the thread you asked in, with **Undo**. Only one agent changes a project at a time, whether you asked by voice or in a typed chat.
+
+Two switches are off until you turn them on: letting agents change files at all, and letting them use this Mac. An agent that uses this Mac asks you before it sends, buys, deletes or agrees to something, and before most buttons where a form is filled in or something has a price. The question names what goes along and what the agent chose. Passwords and codes are left to you.
+
+On macOS 26 ctxfile can also listen for the name you give it. The Mac recognizes the name by itself, and nothing is sent before it hears it.
 
 ## The phone app
 

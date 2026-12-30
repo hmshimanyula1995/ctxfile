@@ -1,5 +1,6 @@
 import { agentNames, type Access, type AgentID, type AgentModel, type JobState, type JobView, type Trouble } from "../../shared/voice.js";
 import { overlap } from "../protection.js";
+import type { FileChange } from "../undo.js";
 import type { AgentResult, RunAgent } from "./agents.js";
 import type { Place } from "./context.js";
 import { answerTask, goesOn, present, replyTask, transcript, verdict, viewTask, type Discussion } from "./discussion.js";
@@ -20,6 +21,21 @@ export interface Reply {
   agrees?: boolean;
   open?: string;
 }
+/** What changed in a project while an agent worked there, and by what it can be taken back. */
+export interface Changes {
+  root: string;
+  checkpoint: string;
+  /** The first of them. `total` says how many there are. */
+  files: FileChange[];
+  total: number;
+}
+/** What was arranged before an agent changes files. */
+export interface Protection {
+  /** Why nothing may be changed yet. */
+  refused?: string;
+  /** What changed since. Missing when that can't be taken back, and the user knows. */
+  changes?: () => Promise<Changes | undefined>;
+}
 export interface Job extends Omit<JobView, "excerpt" | "replies" | "discussion"> {
   replies: Reply[];
   discussion?: Discussion;
@@ -29,6 +45,9 @@ export interface Job extends Omit<JobView, "excerpt" | "replies" | "discussion">
   place: Place;
   /** Why it ended early, when that wasn't an agent's doing. */
   why?: string;
+  changes?: Changes;
+  /** Files may have changed, and nobody could tell which. */
+  unlisted?: boolean;
 }
 export interface JobRequest {
   lead: AgentID;
@@ -43,8 +62,10 @@ export interface JobRequest {
   models: Partial<Record<AgentID, string>>;
   /** Asked again right before files change. A discussion takes minutes, and the person may have turned changes off by then. */
   mayEdit: () => boolean;
-  /** Whether another ctxfile on this computer is changing the same files. Also asked again by then. */
+  /** Whether someone else on this computer is changing the same files. Also asked again by then. */
   elsewhere?: () => boolean;
+  /** Sets the project's files aside right before an agent changes any. */
+  protect?: () => Promise<Protection>;
   /** Asks the user for one step on their computer. */
   permit?: (job: Job, what: string) => Promise<boolean>;
 }
@@ -68,7 +89,7 @@ const partly = " Some files may already have changed.";
 export class Jobs {
   readonly all: Job[] = [];
   private readonly stops = new Map<string, AbortController>();
-  /** Edits whose agent may still be running. A stopped job is over before its agent has quite ended. */
+  /** Edits whose agent may still be running, or whose changes are still being listed. A stopped job is over before that. */
   private readonly writing = new Map<Job, { root: string; since: number; allowed: () => boolean }>();
   /** Called whenever a round that is going on may have to be cut short. */
   private readonly rounds = new Map<Job, () => void>();
@@ -76,7 +97,8 @@ export class Jobs {
 
   constructor(
     private readonly run: RunAgent,
-    private readonly events: { changed: () => void; finished: (job: Job) => void },
+    /** `over` comes once for each job, when nothing of it goes on any more and what it changed is known. */
+    private readonly events: { changed: () => void; finished: (job: Job) => void; over?: (job: Job) => void },
     private readonly keep = 40,
   ) {}
 
@@ -196,9 +218,25 @@ export class Jobs {
     if (!silent) {
       const refused = job.access === "edit" ? this.claim(job, request) : undefined;
       if (refused) job.access = "read";
-      const task = talk ? answerTask(job, talk) : request.task;
-      const note = refused ? "\n\n" + refused + " Change nothing, and say what you would have changed." : "";
-      await this.ask(job, request, signal, { agent: lead, task: task + note, access: job.access });
+      const undo = job.access === "edit" ? await request.protect?.() : undefined;
+      if (undo?.refused) job.why ??= undo.refused;
+      else if (!signal.aborted) {
+        const task = talk ? answerTask(job, talk) : request.task;
+        const note = refused ? "\n\n" + refused + " Change nothing, and say what you would have changed." : "";
+        await this.ask(job, request, signal, { agent: lead, task: task + note, access: job.access });
+      }
+      // Also after a stop: what was changed until then can be taken back as well. Nobody else gets the project before.
+      try {
+        const changes = await undo?.changes?.();
+        if (changes) job.changes = changes;
+      } catch {
+        job.unlisted = true;
+      }
+      if (this.writing.delete(job)) {
+        this.events.changed();
+        if (job.state !== "working") this.events.over?.(job);
+      }
+      if (undo?.refused && !signal.aborted) return this.settle(job, "failed");
     }
     if (signal.aborted) return;
     this.settle(job, job.replies.at(-1)?.text ? "done" : "failed");
@@ -213,7 +251,7 @@ export class Jobs {
     if (!elsewhere?.()) return;
     this.writing.delete(job);
     this.events.changed();
-    return "Another ctxfile on this computer is changing this project.";
+    return "Another agent on this computer is changing this project.";
   }
 
   private async discuss(job: Job, talk: Discussion, request: JobRequest, signal: AbortSignal) {
@@ -267,8 +305,6 @@ export class Jobs {
         return await this.run({ agent, task, context: material, access, root, model: models[agent], signal, step, among, permit: async (what) => !!(await permit?.(job, what)) });
       } catch {
         return { error: "couldn’t finish" };
-      } finally {
-        if (access === "edit" && this.writing.delete(job)) this.events.changed();
       }
     };
     // The others don't wait for a late agent to end, only for it to be told.
@@ -288,6 +324,7 @@ export class Jobs {
     job.active.clear();
     this.stops.delete(job.id);
     this.events.finished(job);
+    if (!this.writing.has(job)) this.events.over?.(job);
     this.events.changed();
   }
 }

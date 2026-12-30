@@ -32,6 +32,7 @@ import { registerClients } from "./register.js";
 import { cloud, cloudRequests, type CloudResult } from "./cloud.js";
 import { listProjects } from "./projects.js";
 import { memoryMap } from "./map.js";
+import { WorkLog } from "./harness/work-log.js";
 
 export interface DesktopServices {
   clientHome?: string;
@@ -68,6 +69,7 @@ interface Result extends SessionResult, UnifiedResult, CloudResult {
     | ClientFailure
     | "install"
     | "undo"
+    | "busy"
     | "sync"
     | "paused"
     | "session"
@@ -155,7 +157,8 @@ const schema = z.discriminatedUnion("action", [
     context: z.string().max(64000),
   }),
 ]);
-type Ask = Extract<z.infer<typeof schema>, { action: "ask" }>;
+type Input = z.infer<typeof schema>;
+type Ask = Extract<Input, { action: "ask" }>;
 
 function filePreview(directory: string, path: string): string {
   const root = projectRoot(directory);
@@ -229,7 +232,7 @@ async function ask(input: Ask, fetch: FetchLike): Promise<Result> {
 }
 
 type ProjectRequest = Extract<
-  z.infer<typeof schema>,
+  Input,
   { action: "task" | "threads" | "memory" | "append" | "share" | "resume" }
 >;
 
@@ -337,10 +340,38 @@ async function untilStopped<T>(turn: (signal: AbortSignal) => Promise<T>): Promi
   }
 }
 
+/**
+ * Two agents never change one project at the same time, or undoing the work of one would take back the other's. A
+ * typed chat has its project from the copies for undo until its changes are listed, and an undo while it runs.
+ */
+async function alone(input: Input, services: DesktopServices, work: () => Promise<Result>): Promise<Result> {
+  const { action } = input;
+  const isEdit = action === "subscription" && !!input.project && input.project.access !== "read";
+  const root = isEdit ? input.project?.root : action === "checkpoint" || action === "changes" || action === "restore" ? input.root : undefined;
+  if (!root) return work();
+  // Each of these is a program of its own, and the app that starts them goes on in between.
+  const log = new WorkLog(join(services.cacheDir ?? join(services.clientHome ?? homedir(), ".ctxfile"), "voice-work"), process.ppid > 1 ? process.ppid : process.pid);
+  const isHeld = log.holds(root);
+  if (action !== "changes" && !log.claim(root)) return { error: "busy" };
+  // A stop ends the copying at once.
+  const leave = () => {
+    log.release();
+    process.exit(1);
+  };
+  if (action === "checkpoint") process.once("SIGTERM", leave);
+  const result = await work();
+  process.removeListener("SIGTERM", leave);
+  const goesOn = action === "checkpoint" ? !!result.checkpoint : isEdit && isHeld;
+  if (!goesOn) log.release();
+  return result;
+}
+
 export async function perform(raw: unknown, services: DesktopServices): Promise<Result> {
-  const parsed = schema.safeParse(raw);
-  if (!parsed.success) return { error: "invalid" };
-  const input = parsed.data;
+  const { data } = schema.safeParse(raw);
+  return data ? alone(data, services, () => act(data, services)) : { error: "invalid" };
+}
+
+async function act(input: Input, services: DesktopServices): Promise<Result> {
   if (input.action === "registerClients") {
     try {
       return { registrations: await registerClients(services.clientHome ?? homedir()) };

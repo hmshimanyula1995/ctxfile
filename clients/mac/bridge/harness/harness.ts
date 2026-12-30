@@ -23,14 +23,15 @@ import {
 } from "../../shared/voice.js";
 import { profile, type Profile } from "../clients.js";
 import { memoryMap } from "../map.js";
-import { clean, projectRoot } from "../protection.js";
+import { clean, projectRoot, real } from "../protection.js";
 import { providers } from "../providers/registry.js";
 import { perform, type DesktopServices } from "../service.js";
+import { changes, checkpoint } from "../undo.js";
 import { sharedMemory, sharedRoot } from "../unified.js";
 import { agentRunner, type RunAgent } from "./agents.js";
 import { SharedContext, visible } from "./context.js";
 import { agreed } from "./discussion.js";
-import { Jobs, outcome, type Job } from "./jobs.js";
+import { Jobs, outcome, type Job, type Protection } from "./jobs.js";
 import type { Journal } from "./journal.js";
 import { Preferences, voiceName } from "./preferences.js";
 import { ToolProblem, tools } from "./tools.js";
@@ -45,15 +46,22 @@ export interface HarnessSettings {
   root?: string;
   /** Projects the person added themselves. Agents may only ever edit these. */
   folders: string[];
+  /** How far agents may go in each project, by where it really is. In one that isn't here they see no files. */
+  access: Record<string, FileAccess>;
   /** Also offer other projects ctxfile has threads for. They stay read-only. */
   discover: boolean;
   /** Whether the person lets ctxfile share its saved memory with agents by itself. */
   memory: boolean;
 }
 
+/** What agents may do with the files of a project. */
+export type FileAccess = "read" | "edit";
+
 export interface HarnessEvents {
   changed: () => void;
   finished: (job: Job) => void;
+  /** Nothing of a job goes on any more, and what it changed is known. */
+  over?: (job: Job) => void;
   show: (screen: MacScreen) => boolean;
   dress: (theme: Theme) => void;
   /** The user wants the voice to stop listening. */
@@ -104,7 +112,7 @@ export const controllers = (["claude", "chatgpt", ...agentIDs] as const).filter(
 export class Harness {
   readonly jobs: Jobs;
   readonly context = new SharedContext();
-  private wishes: HarnessSettings = { edits: false, control: false, models: {}, folders: [], discover: true, memory: false };
+  private wishes: HarnessSettings = { edits: false, control: false, models: {}, folders: [], access: {}, discover: true, memory: false };
   availability = Object.fromEntries(agentIDs.map((id) => [id, "checking"])) as Record<AgentID, Availability>;
   /** What each agent's app says about itself, given the model the person had picked at the time. */
   private readonly profiles: Partial<Record<AgentID, Profile & { picked?: string }>> = {};
@@ -118,6 +126,8 @@ export class Harness {
   /** How often the user has said something, so turns are only given back while they still count. */
   private period = 0;
   private closed = false;
+  /** Projects whose changes can't be undone, once the user knows. */
+  private readonly unprotected = new Set<string>();
   private waiting?: { request: PermissionRequest; job: Job; answer: (allow: boolean) => void };
 
   constructor(
@@ -151,16 +161,18 @@ export class Harness {
         if (state !== "stopped") this.context.add(title, outcome(job), job.place);
         events.finished(job);
       },
+      over: (job) => events.over?.(job),
     });
   }
 
   get settings(): HarnessSettings {
     return this.wishes;
   }
-  /** Turning file changes off, or removing a project, also ends an edit that is going on there. */
+  /** Taking a right away, or removing a project, also ends the work that needs it. */
   set settings(value: HarnessSettings) {
     this.wishes = value;
     this.jobs.enforce();
+    this.jobs.end((job) => (job.access === "read" || job.access === "edit") && !this.allowed(job.root), "Stopped, because agents may no longer see the files of this project.");
     if (!value.control) this.jobs.end((job) => job.access === "control", "Stopped, because agents may no longer use this computer.");
   }
 
@@ -410,15 +422,17 @@ export class Harness {
     if (requests.some((item) => item.access === "read" || item.access === "edit") && !root)
       throw new ToolProblem("No project is chosen. Ask the user which project to use.");
     const editing = requests.filter((item) => item.access === "edit").length;
+    if (requests.some((item) => item.access === "read" || item.access === "edit") && !this.allowed(root))
+      throw new ToolProblem("Agents don’t see the files of this project. The user can allow that on the computer, in the menu next to the project. Offer an answer without them.");
     if (editing && !edits)
       throw new ToolProblem("File changes are off. The user can allow them in voice settings on the computer. Offer a read-only look.");
     if (editing && !this.mayEdit(root))
-      throw new ToolProblem("This project is read-only here. The user can add it on the computer to allow changes.");
+      throw new ToolProblem("Agents may only read this project. The user can allow changes on the computer, in the menu next to the project. Offer a read-only look.");
     const taken = editing && root ? this.jobs.taken(root) : undefined;
     if (editing > 1 || taken === "working") throw new ToolProblem("Only one agent can change this project at a time.");
     if (taken) throw new ToolProblem("The agent that was changing this project is still stopping. Try again in a few seconds.");
     if (editing && root && this.work.elsewhere(root))
-      throw new ToolProblem("Another ctxfile on this computer is changing this project. Wait for it to finish.");
+      throw new ToolProblem("Another agent on this computer is changing this project, maybe in a typed chat. Wait for it to finish.");
     // The open thread may be about another project than the one chosen by voice. Then agents don't get its text, and
     // results aren't written there. What was said and found in this conversation goes along to every project.
     const { place: open, root: home } = this.context;
@@ -426,7 +440,34 @@ export class Harness {
     const context = this.context.render(this.project, this.saved(), apart ? "" : undefined);
     const place = apart ? { private: false } : open;
     const elsewhere = () => !!root && this.work.elsewhere(root);
-    return requests.map((item) => this.jobs.start({ ...item, context, root, place, models, mayEdit: () => this.mayEdit(root), elsewhere, permit: (job, what) => this.permit(job, what) }));
+    return requests.map((item) => this.jobs.start({ ...item, context, root, place, models, mayEdit: () => this.mayEdit(root), elsewhere, protect: () => this.protect(root), permit: (job, what) => this.permit(job, what) }));
+  }
+
+  /**
+   * Sets the project's files aside before an agent changes any, as a typed chat does. One that is too large for that
+   * is refused once, so the user knows, and the next time work goes on without.
+   */
+  private async protect(folder = ""): Promise<Protection> {
+    const store = join(this.cache, "undo");
+    try {
+      const root = projectRoot(folder);
+      const id = await checkpoint(root, store);
+      if (id) {
+        return {
+          changes: async () => {
+            const all = await changes(id, root, store);
+            const files = all.slice(0, 500).map(({ path, kind }) => ({ path: clean(path), kind }));
+            return all.length ? { root, checkpoint: id, files, total: all.length } : undefined;
+          },
+        };
+      }
+      if (this.unprotected.has(root)) return {};
+      this.unprotected.add(root);
+      return { refused: "Nothing was changed. This project is too large for ctxfile to undo changes. Save your work, for example with a commit, and ask again to go on without undo." };
+    } catch {
+      console.error("Files couldn’t be set aside");
+      return { refused: "Nothing was changed, because the project’s files couldn’t be set aside for undo. Check the free disk space and that Git can read the project." };
+    }
   }
 
   private get cache(): string {
@@ -473,10 +514,21 @@ export class Harness {
     }
   }
 
+  /** How far the person lets agents go in this folder. When it has become a link, that is up to where it leads. */
+  private allowed(root: string | undefined): FileAccess | undefined {
+    const { access } = this.settings;
+    const place = root && real(root);
+    return place && Object.hasOwn(access, place) ? access[place] : undefined;
+  }
   /** Whether the person allows agents to change files in this folder right now. */
   private mayEdit(root: string | undefined): boolean {
     const { edits, folders } = this.settings;
-    return edits && folders.some((folder) => sameFolder(folder, root));
+    return edits && this.allowed(root) === "edit" && folders.some((folder) => sameFolder(folder, root));
+  }
+  /** What agents may do with the files of the chosen project. */
+  get files(): FileAccess | undefined {
+    const { root } = this.settings;
+    return this.mayEdit(root) ? "edit" : this.allowed(root) && "read";
   }
 
   async projects(): Promise<{ root: string; name: string }[]> {
@@ -511,6 +563,7 @@ export class Harness {
 
   async look(what: "overview" | "git_activity" | "pull_requests" | "threads" | "memory"): Promise<string> {
     if (what === "memory" && this.withheld) throw new ToolProblem(this.withheld);
+    if (what === "overview" && !this.allowed(this.root)) throw new ToolProblem("The files of this project aren’t shared. The user can allow that on the computer, in the menu next to the project. Look at git_activity or threads instead.");
     // What is remembered for every project can be asked about without choosing one.
     const root = what === "memory" && !this.settings.root ? sharedRoot(this.cache) : this.root;
     if (what === "pull_requests") {

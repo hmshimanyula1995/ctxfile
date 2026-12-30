@@ -1,7 +1,13 @@
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { screen, stationKit } from "./support/station.js";
 
 const second = Buffer.alloc(48_000);
+/** A project agents may change. */
+const folder = realpathSync(mkdtempSync(join(tmpdir(), "ctxfile-edited-")));
+process.on("exit", () => rmSync(folder, { recursive: true, force: true }));
 
 describe("voice station", () => {
   let kit: ReturnType<typeof stationKit>;
@@ -299,11 +305,13 @@ describe("voice station", () => {
 
     it("includes an edit that ended because changes were turned off", async () => {
       begin();
-      kit.harness.settings = { ...kit.harness.settings, edits: true, root: process.cwd(), folders: [process.cwd()] };
+      kit.harness.settings = { ...kit.harness.settings, edits: true, root: folder, folders: [folder], access: { [folder]: "edit" } };
       await kit.harness.call("ask_agents", '{"agents":["claude"],"task":"Fix it","access":"edit"}');
       kit.harness.settings = { ...kit.harness.settings, edits: false };
       await vi.advanceTimersByTimeAsync(10);
       expect(kit.voice.session.inform).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ who: "Claude", outcome: "failed", reply: expect.stringContaining("no longer allowed") })]);
+      // It ended while the project's files were still being set aside.
+      expect(kit.runs).toHaveLength(0);
     });
   });
 
@@ -636,9 +644,9 @@ describe("voice station", () => {
     const order: string[] = [];
     kit.station.handle("phone", { type: "start" });
     kit.station.hear("phone", Buffer.from([1, 1]));
-    kit.harness.settings = { ...kit.harness.settings, edits: true, root: "/work/tideline" };
+    kit.harness.settings = { ...kit.harness.settings, access: { "/work/tideline": "read" }, root: "/work/tideline" };
     kit.station.configure(settings);
-    kit.voice.session.brief.mockImplementation(({ instructions }) => void order.push(/tideline[\s\S]*allowed when/.test(instructions) ? "news" : "old"));
+    kit.voice.session.brief.mockImplementation(({ instructions }) => void order.push(/tideline[\s\S]*may read them/.test(instructions) ? "news" : "old"));
     kit.voice.session.audio.mockImplementation(() => void order.push("audio"));
     kit.voice.events.ready();
     expect(order).toEqual(["news", "audio"]);

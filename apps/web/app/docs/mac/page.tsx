@@ -87,6 +87,10 @@ export default function MacGuide() {
         </li>
       </ul>
       <p>
+        Agents you ask by voice keep to the same setting. For them, Full agent counts as Change files, and
+        changing files has to be turned on in the voice settings as well.
+      </p>
+      <p>
         In a team, only the lead can change files. Assistants can read them. Files in the project that hold
         secrets, such as <code>.env</code>, are closed to agents and the commands they run in every mode. In
         Full agent, servers you set up in Codex work outside these limits, as they do when you use Codex by
@@ -99,6 +103,11 @@ export default function MacGuide() {
         the agent, and in folders without Git. A file that was changed again since stays as it is, and ctxfile
         names it. The answer then says how many files went back, and you can still undo the rest or redo. If
         you edited a file yourself in that time, it is in the list too, so look through it first.
+      </p>
+      <p>
+        What you asked for by voice is listed in the thread you asked in. If the voice worked in another project
+        than that thread’s, the list gets a thread of its own. Only one agent changes a project at a time, so
+        undoing the work of one never takes back the work of another.
       </p>
       <p>
         Undo works for a week. It covers files in the project that Git doesn’t ignore and that don’t hold

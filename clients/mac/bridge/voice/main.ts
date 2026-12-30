@@ -26,8 +26,8 @@ Runs the voice agent on this computer so a phone can control it.
 
   npm run station -- [options]
 
-  --project <folder>   Project agents work in (repeat to offer more)
-  --edits              Let agents change files in the projects given with --project
+  --project <folder>   Project whose files agents may read (repeat to offer more)
+  --edits              Let agents change files in the projects given with --project. Undo is only in the Mac app
   --control            Let agents open apps, click and type on this Mac. Anything that sends, deletes or buys needs your yes on the phone
   --memory             Give agents the facts saved in ctxfile, and let them be added to by voice
   --provider <id>      ${Object.keys(voiceProviders).join(" or ")} (default: grok with a key, otherwise practice)
@@ -141,7 +141,7 @@ async function headless() {
 
   const folders = (values.project ?? []).map(projectRoot);
   const station = build();
-  station.harness.settings = { edits: values.edits ?? false, control: values.control ?? false, memory: values.memory ?? false, models: {}, folders, discover: !folders.length, root: folders[0] };
+  station.harness.settings = { edits: values.edits ?? false, control: values.control ?? false, memory: values.memory ?? false, models: {}, folders, access: Object.fromEntries(folders.map((folder) => [folder, values.edits ? "edit" : "read"])), discover: !folders.length, root: folders[0] };
   const settings: VoiceSettings = { provider, key, model: values.model, voice: values.voice };
   station.configure(settings);
   station.harness.recover();

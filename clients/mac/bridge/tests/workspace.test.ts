@@ -31,6 +31,7 @@ const everything = {
   hears: true,
   root: shop,
   folders: [shop, tideline],
+  access: { [shop]: "edit", [tideline]: "read" },
   reference: "What the shop chat said",
   thread: "shop-chat",
 };
@@ -101,6 +102,22 @@ describe("settings from the app", () => {
     expect(phones).toHaveBeenLastCalledWith(false, undefined);
     expect(kit.harness.context.place).toEqual({ thread: "shop-chat", private: true });
     expect(kit.station.view().notice).toBe("Some voice settings couldn’t be read, so they are off.");
+  });
+
+  it("lets agents go as far as each project allows, and never further than changing files", async () => {
+    const files = async (access?: unknown) => {
+      await send({ ...everything, access });
+      return kit.harness.files;
+    };
+    expect(await files({ [shop]: "read" })).toBe("read");
+    expect(await files({ [shop]: "edit" })).toBe("edit");
+    expect(await files({ [shop]: "full" })).toBe("edit");
+    for (const none of [{ [shop]: "talk" }, { [tideline]: "full" }, {}, undefined, "all", { [shop]: "everything" }]) expect(await files(none)).toBeUndefined();
+    // One that can't be read takes nothing from the others.
+    expect(await files({ [shop]: "read", [tideline]: 7, relative: "full" })).toBe("read");
+    expect(kit.harness.settings.access).toEqual({ [shop]: "read" });
+    await send({ ...everything, edits: false });
+    expect(kit.harness.files).toBe("read");
   });
 
   it("never sends the key of one service to another when an address can't be used", async () => {

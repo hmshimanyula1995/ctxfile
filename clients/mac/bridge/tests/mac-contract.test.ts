@@ -83,6 +83,7 @@ it("sends the Mac app frames in the shape its tests decode", async () => {
   expect(shape(sent.find((frame) => frame.type === "providers"))).toEqual(shape(providers));
   const done = harness.jobs.all.find((job) => job.state === "done");
   const finished = frames.find((frame) => frame.type === "finished");
+  if (done) done.changes = { root: "/tmp/shop", checkpoint: "0f5c2c0a-6e0b-4c53-9b53-0e3b8d1e2a77", files: [{ path: "cart.ts", kind: "changed" }], total: 1 };
   expect(done && shape(finishedJob(done))).toEqual(finished?.type === "finished" && shape(finished.job));
   station.close();
 });

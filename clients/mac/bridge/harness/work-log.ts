@@ -30,8 +30,8 @@ const note = z.object({
 type Note = z.infer<typeof note>;
 
 const boot = () => Date.now() - uptime() * 1000;
-/** A little longer than an agent's longest turn. */
-const LONGEST = 16 * 60_000;
+/** A little longer than an agent's longest turn, with the copies for undo before it and the comparison after it. */
+const LONGEST = 20 * 60_000;
 const OLD = 3 * 24 * 3_600_000;
 
 function running(pid: number): boolean {
@@ -99,7 +99,25 @@ export class WorkLog {
     return !!found && Math.abs(found.boot - boot()) < 120_000 && running(pid);
   }
 
-  /** Whether another station on this computer is changing files in this project right now. */
+  /**
+   * Takes a project for a typed chat, which works in steps that are programs of their own. The app that starts them
+   * stands for all of them, so `id` is the app's. False when someone else is changing files there.
+   */
+  claim(root: string): boolean {
+    // Others hear about it before this looks for them, as with stations.
+    this.write(this.id + ".json", { boot: boot(), changing: [{ root, since: Date.now() }], jobs: [] });
+    if (!this.elsewhere(root)) return true;
+    this.release();
+    return false;
+  }
+  release() {
+    this.write(this.id + ".json", undefined);
+  }
+  holds(root: string): boolean {
+    return !!this.read(this.id + ".json")?.changing.some((item) => overlap(item.root, root));
+  }
+
+  /** Whether someone else on this computer is changing files in this project right now. */
   elsewhere(root: string): boolean {
     return this.others().some(({ file, pid }) => {
       const found = this.read(file);

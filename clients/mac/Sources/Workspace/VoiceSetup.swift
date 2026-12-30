@@ -98,7 +98,7 @@ struct VoiceSetup: View {
             Toggle("Let agents change files", isOn: voice.binding(\.edits))
             Toggle("Let agents use this Mac", isOn: voice.binding(\.control))
         } header: { Text("Agents") } footer: {
-            Text("Changing files: one agent at a time can edit projects you’ve opened in ctxfile when you ask for a change, including from your phone.\n\nUsing this Mac: Claude or ChatGPT can open apps and websites. To click and type they also need Cua Driver, a separate free app, with Accessibility allowed in System Settings. They ask you before anything that sends, buys, deletes or agrees, and never touch passwords, terminals or System Settings.")
+            Text("Changing files: one agent at a time can edit a project when you ask for a change, including from your phone. The menu next to the project has to allow it as well: “Read files” lets agents look, “Change files” lets them edit. You can undo it in the thread.\n\nUsing this Mac: Claude or ChatGPT can open apps and websites. To click and type they also need Cua Driver, a separate free app, with Accessibility allowed in System Settings. They ask you before anything that sends, buys, deletes or agrees, and before most buttons where a form is filled in or something has a price. They never touch passwords, terminals or System Settings.")
         }
     }
 

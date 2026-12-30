@@ -171,6 +171,10 @@ struct FinishedJob: Decodable, Equatable, Sendable {
     let task: String
     let state: VoiceState.Job.Status
     let replies: [Answer]
+    /// The files it changed, and how to take that back.
+    var changes: FileChanges?
+    /// It may have changed files, and nobody could tell which.
+    var unlisted: Bool?
 }
 
 enum StationFrame: Decodable, Sendable {
@@ -230,6 +234,8 @@ struct VoiceConfiguration: Encodable, Equatable, Sendable {
     var models: [String: String] = [:]
     var root: String?
     var folders: [String] = []
+    /// How far agents may go in each project. In any other they see no files.
+    var access: [String: String] = [:]
     var reference = ""
     /// The open thread. Work remembers which one it came from.
     var thread: UUID?
@@ -241,7 +247,7 @@ struct VoiceConfiguration: Encodable, Equatable, Sendable {
     /// Whether it could, if the user wanted it to.
     var hears = false
     private enum CodingKeys: String, CodingKey {
-        case type, provider, key, model, voice, edits, control, memory, models, root, folders, reference, thread, isPrivate = "private", phone, attentive, hears
+        case type, provider, key, model, voice, edits, control, memory, models, root, folders, access, reference, thread, isPrivate = "private", phone, attentive, hears
     }
 }
 

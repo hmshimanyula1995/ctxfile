@@ -1,5 +1,5 @@
-{"type":"configure","provider":"grok","key":"k","model":"m","voice":"eve","edits":true,"control":true,"memory":true,"models":{"claude":"opus"},"root":"/tmp/shop","folders":["/tmp/shop"],"reference":"Notes","thread":"7E9B1C52-4C0D-4E6B-9F6A-2B1D3C4E5F60","private":true,"phone":true,"attentive":true,"hears":true}
-{"type":"configure","provider":"practice","key":"","edits":false,"control":false,"memory":false,"models":{},"folders":[],"reference":"","private":false,"phone":false,"attentive":false,"hears":false}
+{"type":"configure","provider":"grok","key":"k","model":"m","voice":"eve","edits":true,"control":true,"memory":true,"models":{"claude":"opus"},"root":"/tmp/shop","folders":["/tmp/shop"],"access":{"/tmp/shop":"edit"},"reference":"Notes","thread":"7E9B1C52-4C0D-4E6B-9F6A-2B1D3C4E5F60","private":true,"phone":true,"attentive":true,"hears":true}
+{"type":"configure","provider":"practice","key":"","edits":false,"control":false,"memory":false,"models":{},"folders":[],"access":{},"reference":"","private":false,"phone":false,"attentive":false,"hears":false}
 {"type":"start"}
 {"type":"stop"}
 {"type":"interrupt"}
