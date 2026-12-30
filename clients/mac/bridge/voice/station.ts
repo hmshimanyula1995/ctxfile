@@ -53,6 +53,8 @@ const notices: Record<VoiceFailure, string> = {
 };
 const BYTES_PER_MS = 48;
 const RETRIES = 4;
+/** A conversation that lasted this long worked. One that ends sooner counts as another failed try. */
+const STEADY = 30_000;
 /** What someone says before the voice service is ready still counts, up to this much of it. */
 const EARLY = 12_000 * BYTES_PER_MS;
 /** Silence that ends what was said, for every service. */
@@ -120,6 +122,10 @@ export class Station {
   private playedBy = 0;
   private resume?: string;
   private retries = 0;
+  /** When the running conversation could begin. */
+  private readyAt?: number;
+  /** News that a conversation broke off with. */
+  private readonly broken = new WeakSet<News>();
   private lastActive = Date.now();
   private openedAt = 0;
   private timers: Partial<Record<"broadcast" | "advance" | "expect" | "retry" | "idle", NodeJS.Timeout>> = {};
@@ -214,6 +220,7 @@ export class Station {
     this.told();
     this.lines = [];
     if (this.session) {
+      this.lastActive = Date.now();
       this.silence();
       this.connect();
     }
@@ -470,6 +477,7 @@ export class Station {
       };
     };
     this.phase = "connecting";
+    this.readyAt = undefined;
     this.responding = this.hearing = this.answered = this.awaiting = false;
     this.putting = undefined;
     this.calls = 0;
@@ -490,8 +498,7 @@ export class Station {
         },
         {
           ready: live(() => {
-            this.retries = 0;
-            this.lastActive = Date.now();
+            this.readyAt = Date.now();
             this.watchIdle();
             const { early, drafts, harness } = this;
             const { request } = harness;
@@ -634,7 +641,12 @@ export class Station {
 
   /** "resumed": it was asked to continue an earlier conversation. */
   private dropped(reason: VoiceFailure = "offline", resumed = false) {
-    // Even half a sentence of it is worth nothing to the user.
+    if (this.readyAt && Date.now() - this.readyAt >= STEADY) this.retries = 0;
+    // Even half a sentence of it is worth nothing to the user. What breaks a conversation twice may be what breaks it.
+    const { news } = this.telling;
+    this.telling.news = news.filter((item) => !this.broken.has(item));
+    const isLost = this.telling.news.length < news.length;
+    for (const item of news) this.broken.add(item);
     this.tellAgain();
     this.hangUp(reason);
     this.silence();
@@ -646,6 +658,7 @@ export class Station {
       this.notice = notices[reason];
       return this.sleep();
     }
+    if (isLost) this.notice = "The voice couldn’t tell you about a result. It’s on the screen.";
     this.phase = "connecting";
     this.timers.retry = setTimeout(() => this.floor && this.connect(), 500 * 2 ** this.retries++);
     this.changed();

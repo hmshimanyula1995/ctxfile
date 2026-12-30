@@ -251,6 +251,19 @@ describe("voice station", () => {
       expect(kit.voice.session.inform).toHaveBeenCalledExactlyOnceWith(orbit);
     });
 
+    it("isn't sent again and again when each conversation ends over it", async () => {
+      await deliver();
+      for (let attempt = 0; attempt < 2; attempt++) {
+        kit.voice.events.closed("offline");
+        await vi.advanceTimersByTimeAsync(2_000);
+        kit.voice.events.ready();
+      }
+      expect(kit.voice.session.inform).toHaveBeenCalledExactlyOnceWith(orbit);
+      // The conversation goes on without it, and the user can still read it.
+      expect(kit.station.view()).toMatchObject({ phase: "listening", notice: expect.stringContaining("on the screen") });
+      expect(kit.station.view().jobs).toHaveLength(1);
+    });
+
     it("is not told twice once it was heard", async () => {
       await deliver();
       kit.voice.events.responding(true);
@@ -325,6 +338,35 @@ describe("voice station", () => {
     }
     expect(kit.voice.opened).toHaveLength(5);
     expect(kit.station.view()).toMatchObject({ phase: "idle", notice: expect.stringContaining("connection") });
+  });
+
+  it("gives up on a service that takes every conversation and drops it, but not on one that worked for a while", async () => {
+    begin();
+    for (let attempt = 0; attempt < 6; attempt++) {
+      kit.voice.events.closed("offline");
+      await vi.advanceTimersByTimeAsync(10_000);
+      kit.voice.events.ready();
+      await vi.advanceTimersByTimeAsync(31_000);
+    }
+    expect(kit.voice.opened).toHaveLength(7);
+    for (let attempt = 0; attempt < 6; attempt++) {
+      kit.voice.events.closed("offline");
+      await vi.advanceTimersByTimeAsync(10_000);
+      kit.voice.events.ready();
+    }
+    expect(kit.voice.opened).toHaveLength(11);
+    expect(kit.station.view()).toMatchObject({ phase: "idle", notice: expect.stringContaining("connection") });
+  });
+
+  it("pauses a silent paid session, however often it had to connect again", async () => {
+    begin();
+    for (let minute = 0; minute < 6; minute++) {
+      await vi.advanceTimersByTimeAsync(60_000);
+      kit.voice.events.closed("offline");
+      await vi.advanceTimersByTimeAsync(600);
+      if (kit.voice.opened.length === minute + 2) kit.voice.events.ready();
+    }
+    expect(kit.station.view()).toMatchObject({ phase: "idle", notice: expect.stringContaining("paused") });
   });
 
   it("does not retry a rejected key and ignores events from a session that is gone", async () => {
