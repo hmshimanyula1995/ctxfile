@@ -5,7 +5,8 @@ export default defineConfig({
     environment: "node",
     include: ["tests/**/*.test.ts"],
     setupFiles: ["./tests/home.setup.ts"],
-    testTimeout: 15000,
+    // The Windows machines of the CI stand still for up to 20 seconds at times, with everything on them.
+    testTimeout: process.platform === "win32" ? 40000 : 15000,
     hookTimeout: 30000,
   },
 });

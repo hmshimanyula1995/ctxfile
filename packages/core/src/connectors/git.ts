@@ -29,9 +29,11 @@ const HISTORY = ["HEAD", "index", "packed-refs", "refs", "reftable"];
  */
 export async function isOwnRepository(git: RunGit, root: string): Promise<boolean> {
   const ask = async (...question: string[]): Promise<string> => (await git(question)).replace(/\r?\n$/, "");
-  const folder = realPath(await ask("rev-parse", "--absolute-git-dir"));
+  // In one question: starting a program takes its time on Windows.
+  const [at = "", common = ""] = (await ask("rev-parse", "--absolute-git-dir", "--git-common-dir")).split(/\r?\n/);
+  const folder = realPath(at);
   if (isWithin(folder, root)) {
-    const shared = path.resolve(root, await ask("rev-parse", "--git-common-dir"));
+    const shared = path.resolve(root, common);
     // Fails for a commit that is checked out without a branch.
     const branch = await ask("symbolic-ref", "--quiet", "HEAD").catch(() => "HEAD");
     return [shared, ...[...HISTORY, branch].flatMap((name) => [path.join(folder, name), path.join(shared, name)])].every((place) => isWithin(realPath(place), root));

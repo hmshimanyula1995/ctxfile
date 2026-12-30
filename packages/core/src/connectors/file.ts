@@ -162,9 +162,10 @@ async function repositoryOf(root: string, own: string): Promise<{ top: string; w
       if (first === undefined || second === undefined || rest.join("") !== "") throw new Error("a folder's name goes over several lines");
       return [first, second];
     };
-    const [top, way] = await ask(await closedGit(gitIn(root)), "--show-toplevel", "--show-prefix");
+    const here = await closedGit(gitIn(root));
+    const [top, way] = await ask(here, "--show-toplevel", "--show-prefix");
     if (!isWithin(realPath(root), realPath(top))) return null;
-    const git = await closedGit(gitIn(top));
+    const git = way === "" ? here : await closedGit(gitIn(top));
     if (!(await isOwnRepository(git, top))) return null;
     const [file, shared] = (await ask(git, "--git-path", "info/exclude", "--git-common-dir")).map((answer) => path.resolve(top, answer)) as [string, string];
     // The file may be no link, and neither may the folder it is in.
