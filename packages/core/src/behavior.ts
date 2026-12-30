@@ -1,7 +1,8 @@
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, rmdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { placeInProject, replaceFile } from "./project-files.js";
+import { UserError } from "./user-error.js";
 
 /**
  * The Behavior Layer (design doc 11): one canonical behavior spec, rendered
@@ -186,6 +187,18 @@ const OWN_FILES: Partial<Record<BehaviorHarness, string>> = {
 /** The files of the project that get a managed block, from its root. */
 const SHARED_FILES: Partial<Record<BehaviorHarness, string>> = { "agents-md": "AGENTS.md", gemini: "GEMINI.md" };
 
+/** Where ctxfile's block is in a file of the user's; null when there is none. With a marker lost or doubled nobody can tell what is theirs. */
+function findBlock(content: string, file: string): { begin: number; end: number } | null {
+  const [begins, ends] = [BEHAVIOR_BLOCK_BEGIN, BEHAVIOR_BLOCK_END].map((marker) => content.split(marker).length - 1);
+  if (begins === 0 && ends === 0) return null;
+  const [begin, end] = [content.indexOf(BEHAVIOR_BLOCK_BEGIN), content.indexOf(BEHAVIOR_BLOCK_END)];
+  if (begins === 1 && ends === 1 && begin < end) return { begin, end: end + BEHAVIOR_BLOCK_END.length };
+  throw new UserError(
+    `${file} was left as it is: ctxfile's part in it must begin with one line "${BEHAVIOR_BLOCK_BEGIN}" and end with one line "${BEHAVIOR_BLOCK_END}". ` +
+      "Put them back or remove that part, then try again."
+  );
+}
+
 /** Writes the behavior file where the harness looks for it. Append-style
     targets get the managed block (idempotent re-install); file-style targets
     are whole files we own. */
@@ -203,12 +216,11 @@ export function installBehavior(harness: BehaviorHarness, root: string, canonica
   if (shared !== undefined) {
     const place = placeInProject(root, shared, { links: "markdown" });
     const existing = existsSync(place) ? readFileSync(place, "utf8") : "";
-    const begin = existing.indexOf(BEHAVIOR_BLOCK_BEGIN);
-    const end = existing.indexOf(BEHAVIOR_BLOCK_END);
+    const block = findBlock(existing, path.join(root, shared));
     let next: string;
     let action: InstallResult["action"];
-    if (begin !== -1 && end !== -1) {
-      next = existing.slice(0, begin) + rendered.content.trim() + existing.slice(end + BEHAVIOR_BLOCK_END.length);
+    if (block !== null) {
+      next = existing.slice(0, block.begin) + rendered.content.trim() + existing.slice(block.end);
       action = "updated";
     } else {
       next = existing.length > 0 ? `${existing.replace(/\n+$/, "")}\n\n${rendered.content}` : rendered.content;
@@ -228,7 +240,7 @@ export interface UninstallResult {
 }
 
 /** Reverses installBehavior for one harness. File-style targets we own (the
-    claude-code skill dir, the cursor rule) are deleted; the AGENTS.md managed
+    skill, the cursor rule) are deleted; the AGENTS.md managed
     block is cut by its markers, leaving any surrounding content intact (and the
     file removed only if our block was all it held). codex/generic were never
     written, so there is nothing to remove. Never touches unrelated content. */
@@ -239,9 +251,12 @@ export function uninstallBehavior(harness: BehaviorHarness, root: string): Unins
     if (!existsSync(target)) return { harness, target, action: "absent" };
     // The cursor rule is one file; a skill is a folder of ours, and nothing above it is.
     const ours = harness === "cursor" ? own : path.posix.dirname(own);
-    const folder = placeInProject(root, path.posix.dirname(ours), { links: "folders", kind: "folder" });
-    // Where a link stands for it, only the link goes.
-    rmSync(path.join(folder, path.posix.basename(ours)), { recursive: true, force: true });
+    const place = path.join(placeInProject(root, path.posix.dirname(ours), { links: "folders", kind: "folder" }), path.posix.basename(ours));
+    if (lstatSync(place).isDirectory()) {
+      rmSync(path.join(place, path.posix.basename(own)), { force: true });
+      // What else is in there is the user's.
+      if (readdirSync(place).length === 0) rmdirSync(place);
+    } else rmSync(place, { force: true }); // Where a link stands for it, only the link goes.
     return { harness, target, action: "removed" };
   }
   const shared = SHARED_FILES[harness];
@@ -249,12 +264,11 @@ export function uninstallBehavior(harness: BehaviorHarness, root: string): Unins
     const target = path.join(root, shared);
     if (!existsSync(target)) return { harness, target, action: "absent" };
     const existing = readFileSync(target, "utf8");
-    const begin = existing.indexOf(BEHAVIOR_BLOCK_BEGIN);
-    const end = existing.indexOf(BEHAVIOR_BLOCK_END);
-    if (begin === -1 || end === -1) return { harness, target, action: "absent" };
+    const block = findBlock(existing, target);
+    if (block === null) return { harness, target, action: "absent" };
     const place = placeInProject(root, shared, { links: "markdown" });
-    const before = existing.slice(0, begin).replace(/\n+$/, "");
-    const after = existing.slice(end + BEHAVIOR_BLOCK_END.length).replace(/^\n+/, "");
+    const before = existing.slice(0, block.begin).replace(/\n+$/, "");
+    const after = existing.slice(block.end).replace(/^\n+/, "");
     const next = before && after ? `${before}\n\n${after}` : before || after;
     if (next.trim().length === 0) {
       // Our block was the whole file: remove it rather than leave an empty one.

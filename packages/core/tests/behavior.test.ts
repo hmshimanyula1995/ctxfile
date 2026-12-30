@@ -343,6 +343,29 @@ describe("behavior uninstall (reverse of init)", () => {
     expect(existsSync(path.join(root, "AGENTS.md"))).toBe(false);
   });
 
+  it("loses none of the user's text when a marker is gone", () => {
+    const agents = path.join(root, "AGENTS.md");
+    installBehavior("agents-md", root);
+    for (const marker of [BEHAVIOR_BLOCK_END, BEHAVIOR_BLOCK_BEGIN]) {
+      const damaged = `${readFileSync(agents, "utf8").replace(marker, "")}\n## Deploy\n\nNever on Friday.\n`;
+      writeFileSync(agents, damaged);
+      expect(() => installBehavior("agents-md", root)).toThrow("was left as it is");
+      expect(() => uninstallBehavior("agents-md", root)).toThrow("was left as it is");
+      expect(readFileSync(agents, "utf8")).toBe(damaged);
+      rmSync(agents);
+      installBehavior("agents-md", root);
+    }
+  });
+
+  it("removes only its own file from the skill's folder", () => {
+    installBehavior("claude-code", root);
+    const skill = path.join(root, ".claude", "skills", "ctxfile");
+    writeFileSync(path.join(skill, "my-notes.md"), "mine");
+    expect(uninstallBehavior("claude-code", root).action).toBe("removed");
+    expect(existsSync(path.join(skill, "SKILL.md"))).toBe(false);
+    expect(readFileSync(path.join(skill, "my-notes.md"), "utf8")).toBe("mine");
+  });
+
   it("reports 'absent' when nothing is installed and never throws", () => {
     for (const h of ["claude-code", "cursor", "agents-md"] as const) {
       expect(uninstallBehavior(h, root).action).toBe("absent");

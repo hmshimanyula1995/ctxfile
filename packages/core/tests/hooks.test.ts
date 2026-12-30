@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installHook, resolveHooksDir, uninstallHook } from "../src/hooks.js";
 
 const BLOCK_START = "# >>> ctxfile export (managed block) >>>";
@@ -16,6 +16,7 @@ describe("hooks install/uninstall", () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     rmSync(repo, { recursive: true, force: true });
   });
 
@@ -55,6 +56,34 @@ describe("hooks install/uninstall", () => {
     expect(content).toContain("npm run lint");
     expect(content).toContain(BLOCK_START);
     expect(content.indexOf("npm run lint")).toBeLessThan(content.indexOf(BLOCK_START));
+  });
+
+  it.each(["#!/usr/bin/env python3\nprint('lint')\n", "#!/usr/bin/env node\nlint()\n", "\x7fELF\0"])("leaves a hook alone that isn't a shell script: %j", (theirs) => {
+    writeFileSync(hookPath(), theirs);
+    expect(() => installHook(repo)).toThrow(/isn't a shell script.*ctxfile export/s);
+    expect(readFileSync(hookPath(), "utf8")).toBe(theirs);
+  });
+
+  it.each(["#!/bin/sh", "#!/bin/bash -e", "#!/usr/bin/env bash", "#!/usr/bin/env -S zsh -f", "#!/bin/dash", "npm test"])("appends to any shell script: %s", (first) => {
+    writeFileSync(hookPath(), `${first}\n`);
+    expect(installHook(repo).action).toBe("appended");
+  });
+
+  it.skipIf(process.platform === "win32")("writes through no link", () => {
+    const other = path.join(repo, "other");
+    writeFileSync(other, "machine x password y\n", { mode: 0o600 });
+    symlinkSync(other, hookPath());
+    expect(() => installHook(repo)).toThrow("is a link");
+    expect([readFileSync(other, "utf8"), statSync(other).mode & 0o777]).toEqual(["machine x password y\n", 0o600]);
+  });
+
+  it.skipIf(process.platform === "win32")("asks the user's own git, not one that comes with the project", () => {
+    const bin = path.join(repo, "node_modules", ".bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(path.join(bin, "git"), `#!/bin/sh\ntouch "${bin}/ran"\n`, { mode: 0o755 });
+    vi.stubEnv("PATH", [bin, process.env.PATH].join(path.delimiter));
+    expect(installHook(repo).action).toBe("created");
+    expect(existsSync(path.join(bin, "ran"))).toBe(false);
   });
 
   it("uninstall removes a hook file we fully own", () => {
