@@ -131,7 +131,8 @@ ctxfile resume            # re-enable`}</code>
       <p>
         The <Link href="/docs/automatic">Behavior Layer</Link>: agents checkpoint on their own, announced
         every time. <code>ctxfile threads private &lt;id&gt;</code> excludes a single thread from
-        auto-capture.
+        auto-capture. <code>--off</code> shares it again and asks you first. If you made it private on another
+        computer, run <code>ctxfile sync</code> here before that.
       </p>
 
       <h2>ctxfile serve</h2>
@@ -168,8 +169,8 @@ ctxfile resume            # re-enable`}</code>
         The HTTP door: the same nine core tools over Streamable HTTP, one MCP session per client, each session
         bound to the bearer token that opened it. Tokens are named env vars with{" "}
         <code>read:context</code>, <code>write:sessions</code>, <code>read:tasks</code>, and{" "}
-        <code>write:tasks</code> scopes; without tokens the server is loopback-only and
-        DNS-rebinding-protected. Your chats in other tools, encrypted memory, consult, playbooks and voice stay on
+        <code>write:tasks</code> scopes; without tokens the server is loopback-only,
+        DNS-rebinding-protected and closed to web pages. Your chats in other tools, encrypted memory, consult, playbooks and voice stay on
         stdio. See{" "}
         <Link href="/docs/sync">Sync &amp; roaming</Link> for the config shape and where this door leads.
       </p>
@@ -203,7 +204,8 @@ ctxfile resume            # re-enable`}</code>
       </div>
       <p>
         The server binds to <code>127.0.0.1</code> only and prints a URL carrying a one-time access token in
-        the fragment (<code>#token=...</code>), which never appears in HTTP requests or logs. See{" "}
+        the fragment (<code>#token=...</code>), which never appears in HTTP requests or logs. The browser is
+        opened with a link that works once, because other users of the computer can see how programs are started. See{" "}
         <Link href="/docs/dashboard">Dashboard</Link>.
       </p>
 
@@ -255,8 +257,8 @@ ctxfile hooks uninstall   # remove it`}</code>
       <p>
         Installs a managed block in <code>.git/hooks/pre-commit</code> that regenerates the repo-safe export
         and stages it, so every commit carries fresh context. It is idempotent (reinstalling updates the block
-        in place), appends politely to a hook you already have, and is guarded so a failed export never blocks
-        a commit. Worktrees and custom <code>core.hooksPath</code> setups are resolved through git itself.
+        in place), appends politely to a shell script you already have there, and is guarded so a failed export never
+        blocks a commit. A hook in another language, or a link, stays as it is, and you get the two commands to add. Worktrees and custom <code>core.hooksPath</code> setups are resolved through git itself.
       </p>
 
       <h2>ctxfile ingest</h2>
@@ -288,7 +290,8 @@ ctxfile memory export [--format md|json] [--scope global|project|all]`}</code>
         <code>--paste</code> asks for a <code>```json</code> block instead of a tool call).{" "}
         <code>import</code> reads that block from stdin or a file. <code>list</code> shows id, scope, category,
         status, date, and reporting assistants. Instructions and identity entries stay pending until{" "}
-        <code>approve</code>; <code>reject</code> is permanent, even on re-import. <code>export</code> prints
+        <code>approve</code>, which shows them and asks you in the terminal; <code>reject</code> is permanent, even on
+        re-import. <code>export</code> prints
         approved and active entries as dated lines under category headers, or JSON. See{" "}
         <Link href="/docs/memory">Memory import</Link>.
       </p>

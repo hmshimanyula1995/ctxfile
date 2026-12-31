@@ -1,6 +1,5 @@
-import { mkdirSync } from "node:fs";
-import path from "node:path";
-import Database from "better-sqlite3";
+import type Database from "better-sqlite3";
+import { openDatabase } from "../storage/database.js";
 import { decrypt, encrypt, keyName, type EncryptedBlob } from "./crypto.js";
 import { KeyUnavailableError } from "./keychain.js";
 
@@ -25,8 +24,7 @@ export abstract class EncryptedTable<Row extends EncryptedRow> {
     createTable: string
   ) {
     if (key.length !== 32) throw new Error("encryption key must be 32 bytes");
-    mkdirSync(path.dirname(dbPath), { recursive: true });
-    this.db = new Database(dbPath);
+    this.db = openDatabase(dbPath);
     this.db.pragma("journal_mode = WAL");
     this.db.exec(createTable);
     this.db.exec("CREATE TABLE IF NOT EXISTS key_name (only_one INTEGER PRIMARY KEY CHECK (only_one = 1), name TEXT NOT NULL)");

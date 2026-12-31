@@ -1,23 +1,40 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { IngestStore, memoryInputSchema } from "ctxfile";
+import { IngestStore, ingestInputSchema, memoryInputSchema } from "ctxfile";
 import { agentIDs } from "../../shared/voice.js";
 import type { AgentResult, AgentRun } from "../harness/agents.js";
 import { SharedContext } from "../harness/context.js";
-import { Harness, type HarnessEvents } from "../harness/harness.js";
+import { Harness, type FileAccess, type HarnessEvents } from "../harness/harness.js";
 import { outcome, type Job } from "../harness/jobs.js";
 import { fileJournal, type JournalEntry } from "../harness/journal.js";
 import { Preferences, voiceName } from "../harness/preferences.js";
 import { tools } from "../harness/tools.js";
 import { WorkLog, type Going } from "../harness/work-log.js";
 import { perform, type DesktopServices } from "../service.js";
+import { checkpoint } from "../undo.js";
+import { finishedJob } from "../voice/local.js";
 
 vi.mock("../service.js", async (original) => {
   const actual = await original<typeof import("../service.js")>();
   return { ...actual, perform: vi.fn(actual.perform) };
+});
+/** Work on the copies for undo that is still going on. */
+const { going } = vi.hoisted(() => ({ going: new Set<Promise<unknown>>() }));
+vi.mock("../undo.js", async (original) => {
+  const actual = await original<typeof import("../undo.js")>();
+  const noted =
+    <Input extends unknown[], Output>(work: (...input: Input) => Promise<Output>) =>
+    (...input: Input) => {
+      const result = work(...input);
+      going.add(result);
+      const done = () => void going.delete(result);
+      result.then(done, done);
+      return result;
+    };
+  return { ...actual, checkpoint: vi.fn(noted(actual.checkpoint)), changes: noted(actual.changes) };
 });
 
 let home: string;
@@ -34,20 +51,32 @@ beforeEach(() => {
   home = realpathSync(mkdtempSync(join(tmpdir(), "ctxfile-harness-")));
   root = join(home, "Garden-Planner");
   for (const name of ["Garden-Planner", "tideline", "tideline-web"]) mkdirSync(join(home, name));
-  runs = [];
-  finished = [];
-  entries = [];
+  // Lists of its own for each test: on a slow computer, what the last one started can still go on.
+  const [begun, over, noted] = [(runs = []), (finished = []), (entries = [])] as [typeof runs, typeof finished, typeof entries];
   const services = { clientHome: home, cacheDir: join(home, ".ctxfile"), request: () => Promise.reject(new Error("offline")) };
   harness = new Harness(
     services,
-    { changed: () => undefined, finished: (job) => finished.push(job), show, ...quiet },
-    (entry) => entries.push(entry),
-    (run) => new Promise((finish) => runs.push({ run, finish })),
+    { changed: () => undefined, finished: (job) => over.push(job), show, ...quiet },
+    (entry) => noted.push(entry),
+    (run) => new Promise((finish) => begun.push({ run, finish })),
   );
   for (const id of agentIDs) harness.availability[id] = "ready";
-  harness.settings = { edits: false, control: false, memory: false, models: { claude: "chosen-model" }, discover: true, folders: ["Garden-Planner", "tideline", "tideline-web"].map((name) => join(home, name)) };
+  const folders = ["Garden-Planner", "tideline", "tideline-web"].map((name) => join(home, name));
+  harness.settings = { edits: false, control: false, memory: false, models: { claude: "chosen-model" }, discover: true, folders, access: rights(folders) };
 });
-afterEach(() => rmSync(home, { recursive: true, force: true }));
+afterEach(async () => {
+  harness.close();
+  // What a test began still writes to its folder until it has ended.
+  do {
+    await Promise.allSettled(going);
+    await new Promise((next) => setImmediate(next));
+  } while (going.size);
+  rmSync(home, { recursive: true, force: true });
+});
+
+const rights = (folders: string[], access: FileAccess = "edit") => Object.fromEntries(folders.map((folder) => [folder, access]));
+/** An edit begins once the project's files are set aside. */
+const begun = (count = 1) => vi.waitFor(() => expect(runs).toHaveLength(count));
 
 async function call(name: string, input: unknown = {}) {
   const parsed: unknown = JSON.parse(await harness.call(name, JSON.stringify(input)));
@@ -91,14 +120,13 @@ it("lets partners advise before the lead decides, and never lets a partner edit"
   expect(runs.map(({ run }) => [run.agent, run.access])).toEqual([["chatgpt", "read"], ["claude", "read"]]);
   runs[0]?.finish({ text: "Use a queue" });
   runs[1]?.finish({ error: "has reached a usage limit" });
-  await settle();
+  await begun(3);
   const lead = runs[2]?.run;
   expect(lead).toMatchObject({ agent: "grok", access: "edit", root });
   expect(lead?.context).toContain("ChatGPT: Use a queue");
   expect(lead?.context).toContain("Claude: [has reached a usage limit]");
   runs[2]?.finish({ text: "Agreed with ChatGPT" });
-  await settle();
-  expect(finished[0]).toMatchObject({ kind: "team", state: "done" });
+  await vi.waitFor(() => expect(finished[0]).toMatchObject({ kind: "team", state: "done" }));
 });
 
 it("refuses work that is not permitted before anything starts", async () => {
@@ -118,13 +146,13 @@ it("refuses work that is not permitted before anything starts", async () => {
   await call("ask_agents", edit);
   expect((await call("ask_agents", { ...edit, agents: ["chatgpt"] })).message).toContain("Only one agent can change");
   expect((await call("ask_agents", { ...edit, access: "read" })).message).toContain("still working");
-  expect(runs).toHaveLength(1);
+  await begun();
 });
 
 describe("changing files", () => {
   const edit = { agents: ["claude"], task: "Fix", access: "edit" };
   const allow = (folders: string[], chosen: string | undefined = folders[0]) => {
-    harness.settings = { ...harness.settings, edits: true, folders, root: chosen };
+    harness.settings = { ...harness.settings, edits: true, folders, access: rights(folders), root: chosen };
   };
 
   it("never lets two agents change the same files, whatever the folder is called", async () => {
@@ -137,22 +165,23 @@ describe("changing files", () => {
     expect((await call("ask_agents", { ...edit, agents: ["grok"] })).message).toContain("Only one agent can change");
     allow([root, inside, join(home, "tideline")], join(home, "tideline"));
     expect((await call("ask_agents", { ...edit, agents: ["grok"] })).message).toBe("Grok is on it.");
-    expect(runs).toHaveLength(2);
+    await begun(2);
   });
 
   it("waits until a stopped agent has really ended", async () => {
     allow([root]);
     await call("ask_agents", edit);
+    await begun();
     await call("stop_agents", { agents: [] });
     expect((await call("ask_agents", { ...edit, agents: ["grok"] })).message).toContain("still stopping");
     runs[0]?.finish({ error: "couldn’t finish" });
-    await settle();
-    expect((await call("ask_agents", { ...edit, agents: ["grok"] })).message).toBe("Grok is on it.");
+    await vi.waitFor(async () => expect((await call("ask_agents", { ...edit, agents: ["grok"] })).message).toBe("Grok is on it."));
   });
 
   it("stops an edit the moment changes are turned off, and says so", async () => {
     allow([root]);
     await call("ask_agents", edit);
+    await begun();
     harness.settings = { ...harness.settings, models: {} };
     expect(runs[0]?.run.signal.aborted).toBe(false);
     harness.settings = { ...harness.settings, edits: false };
@@ -165,8 +194,35 @@ describe("changing files", () => {
     allow([root, join(home, "tideline")]);
     await call("ask_agents", { ...edit, agents: ["grok"], access: "read" });
     await call("ask_agents", edit);
+    await begun(2);
     harness.settings = { ...harness.settings, folders: [join(home, "tideline")] };
     expect(runs.map(({ run }) => run.signal.aborted)).toEqual([false, true]);
+  });
+
+  it("keeps to how far the user lets agents go in each project, on top of the switch for all", async () => {
+    allow([root]);
+    harness.settings = { ...harness.settings, access: {} };
+    for (const access of ["edit", "read"]) expect((await call("ask_agents", { ...edit, access })).message).toMatch(/^Agents don’t see the files of this project/);
+    expect((await call("look_at_project", { what: "overview" })).message).toMatch(/^The files of this project aren’t shared/);
+    expect(await call("check_agents")).toMatchObject({ files: "agents see none" });
+    expect((await call("ask_agents", { ...edit, access: "answer", agents: ["muse"] })).message).toBe("Muse is on it.");
+
+    harness.settings = { ...harness.settings, access: rights([root], "read") };
+    expect((await call("ask_agents", edit)).message).toMatch(/^Agents may only read this project/);
+    expect((await call("look_at_project", { what: "overview" })).problem).toBeUndefined();
+    expect((await call("ask_agents", { ...edit, access: "read" })).message).toBe("Claude is on it.");
+    harness.settings = { ...harness.settings, access: {} };
+    expect(runs.map(({ run }) => run.signal.aborted)).toEqual([false, true]);
+    expect(finished[0]?.why).toContain("may no longer see");
+  });
+
+  it("gives nothing where a project's folder has become a link to another one", async () => {
+    const other = join(home, "other");
+    mkdirSync(other);
+    allow([root]);
+    renameSync(root, root + "-old");
+    symlinkSync(other, root);
+    expect((await call("ask_agents", { ...edit, access: "read" })).message).toMatch(/^Agents don’t see the files/);
   });
 
   it("keeps out of a project another ctxfile on this computer is changing", async () => {
@@ -175,11 +231,189 @@ describe("changing files", () => {
     // This test's own parent is a program that is certainly running.
     const other = new WorkLog(folder, process.ppid);
     other.save({ changing: [{ root, since: Date.now() }], jobs: [] });
-    expect((await call("ask_agents", edit)).message).toContain("Another ctxfile");
+    expect((await call("ask_agents", edit)).message).toContain("Another agent on this computer is changing this project");
     // No single turn lasts this long, so the note has to be a leftover.
-    other.save({ changing: [{ root, since: Date.now() - 20 * 60_000 }], jobs: [] });
+    other.save({ changing: [{ root, since: Date.now() - 21 * 60_000 }], jobs: [] });
     expect((await call("ask_agents", edit)).message).toBe("Claude is on it.");
     expect(readdirSync(folder).sort()).toEqual([process.pid + ".json", process.ppid + ".json"].sort());
+  });
+});
+
+describe("the way back from a change", () => {
+  const edit = { agents: ["claude"], task: "Fix the cart", access: "edit" };
+  const services = () => ({ clientHome: home, cacheDir: join(home, ".ctxfile"), request: () => Promise.reject(new Error("offline")) });
+  let over = vi.fn<(job: Job) => void>();
+  beforeEach(() => {
+    over = vi.fn();
+    vi.mocked(checkpoint).mockClear();
+    const [started, ended] = [runs, finished];
+    harness = new Harness(services(), { changed: () => undefined, finished: (job) => ended.push(job), over, show, ...quiet }, undefined, (run) => new Promise((finish) => started.push({ run, finish })));
+    harness.availability.claude = harness.availability.grok = "ready";
+    harness.settings = { edits: true, control: false, memory: false, models: {}, discover: true, folders: [root], access: rights([root]), root };
+    writeFileSync(join(root, "cart.ts"), "two hours of work\n");
+  });
+
+  it("is there for every edit, before the agent begins, and leads to the files as they were", async () => {
+    await call("ask_agents", edit);
+    await begun();
+    writeFileSync(join(root, "cart.ts"), "rewritten\n");
+    writeFileSync(join(root, secret + ".ts"), "new\n");
+    runs[0]?.finish({ text: "Done" });
+    await vi.waitFor(() => expect(over).toHaveBeenCalledOnce());
+    const job = over.mock.calls[0]![0];
+    expect(finishedJob(job)).toMatchObject({ state: "done", changes: { root, total: 2, files: [{ path: "cart.ts", kind: "changed" }, { path: "[REDACTED:api-key].ts", kind: "added" }] } });
+    expect(await perform({ action: "restore", root, checkpoint: job.changes?.checkpoint }, services())).toEqual({ kept: [] });
+    expect(readFileSync(join(root, "cart.ts"), "utf8")).toBe("two hours of work\n");
+  });
+
+  it("is there after a stop too, once the agent has ended", async () => {
+    await call("ask_agents", edit);
+    await begun();
+    writeFileSync(join(root, "cart.ts"), "half\n");
+    await call("stop_agents", { agents: [] });
+    expect(finished[0]?.state).toBe("stopped");
+    expect(over).not.toHaveBeenCalled();
+    writeFileSync(join(root, "cart.ts"), "half more\n");
+    runs[0]?.finish({ error: "couldn’t finish" });
+    await vi.waitFor(() => expect(over).toHaveBeenCalledOnce());
+    expect(over.mock.calls[0]?.[0]).toMatchObject({ state: "stopped", changes: { total: 1 } });
+    // Nothing else was going on in there, so the others are over at once.
+    await call("ask_agents", { ...edit, access: "read" });
+    await call("stop_agents", { agents: [] });
+    expect(over).toHaveBeenCalledTimes(2);
+  });
+
+  it("isn't made where nobody else could see that the project is taken", async () => {
+    // A file where the notes about work go.
+    mkdirSync(join(home, ".ctxfile"), { recursive: true });
+    rmSync(join(home, ".ctxfile/voice-work"), { recursive: true, force: true });
+    writeFileSync(join(home, ".ctxfile/voice-work"), "");
+    await call("ask_agents", edit);
+    await vi.waitFor(() => expect(finished).toHaveLength(1));
+    expect(outcome(finished[0]!)).toMatch(/^Nothing was changed/);
+    expect(runs.every(({ run }) => run.access !== "edit")).toBe(true);
+    expect(await perform({ action: "checkpoint", root }, services())).toEqual({ error: "undo" });
+    expect(checkpoint).not.toHaveBeenCalled();
+  });
+
+  it("starts nobody who was stopped while the files were being set aside", async () => {
+    await call("ask_agents", edit);
+    await call("stop_agents", { agents: [] });
+    await vi.waitFor(() => expect(over).toHaveBeenCalledOnce());
+    expect(runs).toHaveLength(0);
+    expect(over.mock.calls[0]?.[0].changes).toBeUndefined();
+  });
+
+  it("is missing in a project that is too large, which the user hears before anything is changed", async () => {
+    vi.mocked(checkpoint).mockResolvedValue(undefined);
+    // Whoever stopped it while the files were looked at didn't hear anything.
+    let looked = () => {};
+    vi.mocked(checkpoint).mockImplementationOnce(() => new Promise((resolve) => (looked = () => resolve(undefined))));
+    await call("ask_agents", edit);
+    await call("stop_agents", { agents: [] });
+    looked();
+    await vi.waitFor(() => expect(over).toHaveBeenCalledOnce());
+    expect(over.mock.calls[0]?.[0].state).toBe("stopped");
+    finished.length = 0;
+    await call("ask_agents", edit);
+    await vi.waitFor(() => expect(finished).toHaveLength(1));
+    expect(outcome(finished[0]!)).toMatch(/^Nothing was changed\. This project is too large for ctxfile to undo changes/);
+    // As long as the voice didn't get to tell it, asking again changes nothing.
+    await call("ask_agents", edit);
+    await vi.waitFor(() => expect(finished).toHaveLength(2));
+    expect(runs).toHaveLength(0);
+    harness.toldOf(finished[1]!);
+    await call("ask_agents", edit);
+    await begun();
+    expect(runs[0]?.run.access).toBe("edit");
+    vi.mocked(checkpoint).mockReset();
+  });
+
+  it("makes no copies where nobody could go back to them", async () => {
+    const [started, ended] = [runs, finished];
+    harness = new Harness(services(), { changed: () => undefined, finished: (job) => ended.push(job), show, ...quiet }, undefined, (run) => new Promise((finish) => started.push({ run, finish })));
+    harness.availability.claude = "ready";
+    harness.settings = { edits: true, control: false, memory: false, models: {}, discover: true, folders: [root], access: rights([root]), root };
+    await call("ask_agents", edit);
+    await begun();
+    expect(checkpoint).not.toHaveBeenCalled();
+    // The project is taken all the same.
+    expect(await perform({ action: "checkpoint", root }, services())).toEqual({ error: "busy" });
+    runs[0]?.finish({ text: "Done" });
+    await vi.waitFor(() => expect(finished).toHaveLength(1));
+    // Heard of when the project's disk is gone.
+    expect(() => harness.toldOf({ ...finished[0]!, why: "Nothing was changed. This project is too large for ctxfile to undo changes. Save your work, for example with a commit, and ask again to go on without undo.", root: join(home, "gone") })).not.toThrow();
+  });
+
+  it("can't be done without after any other trouble, however often it is asked", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.mocked(checkpoint).mockRejectedValue(new Error("disk full"));
+    for (const count of [1, 2]) {
+      await call("ask_agents", edit);
+      await vi.waitFor(() => expect(finished).toHaveLength(count));
+    }
+    expect(outcome(finished[1]!)).toMatch(/^Nothing was changed, because/);
+    expect(runs).toHaveLength(0);
+    vi.mocked(checkpoint).mockReset();
+    vi.mocked(console.error).mockRestore();
+  });
+
+  it("says so when nobody can tell what was changed", async () => {
+    await call("ask_agents", edit);
+    await begun();
+    rmSync(join(home, ".ctxfile/undo"), { recursive: true });
+    runs[0]?.finish({ text: "Done" });
+    await vi.waitFor(() => expect(over).toHaveBeenCalledOnce());
+    expect(finishedJob(over.mock.calls[0]![0])).toMatchObject({ state: "done", unlisted: true });
+  });
+
+  it("belongs to one agent at a time, by voice or in a typed chat", async () => {
+    // Typed: from the copies until the changes are listed.
+    const { checkpoint: id } = await perform({ action: "checkpoint", root }, services());
+    expect((await call("ask_agents", edit)).message).toMatch(/^Another agent on this computer is changing this project/);
+    expect((await call("ask_agents", { ...edit, access: "read", agents: ["grok"] })).message).toBe("Grok is on it.");
+    writeFileSync(join(root, "cart.ts"), "typed\n");
+    expect((await perform({ action: "changes", root, checkpoint: id }, services())).changed).toBe(1);
+
+    // By voice: from the copies until the changes are listed as well.
+    expect((await call("ask_agents", edit)).message).toBe("Claude is on it.");
+    await begun(2);
+    const typed = [
+      { action: "checkpoint", root },
+      { action: "restore", root, checkpoint: id },
+      { action: "subscription", agent: "claude", text: "Fix", context: "", project: { root: join(root), access: "edit" } },
+    ];
+    for (const request of typed) expect(await perform(request, services())).toEqual({ error: "busy" });
+    runs[1]?.finish({ text: "Done" });
+    await vi.waitFor(() => expect(over).toHaveBeenCalledOnce());
+    expect(await perform({ action: "restore", root, checkpoint: id }, services())).toEqual({ kept: [] });
+  });
+
+  it("lasts as long as a typed chat asks its helpers, before the lead changes anything", async () => {
+    const { checkpoint: id } = await perform({ action: "checkpoint", root }, services());
+    const note = join(home, ".ctxfile/voice-work", `${process.ppid}.json`);
+    const pass = (minutes: number) => {
+      const text = JSON.parse(readFileSync(note, "utf8")) as { changing: { since: number }[] };
+      for (const item of text.changing) item.since -= minutes * 60_000;
+      writeFileSync(note, JSON.stringify(text));
+    };
+    // Two rounds, each as long as an agent may take.
+    for (const action of ["subscription", "subscription"]) {
+      pass(15);
+      await perform({ action, agent: "claude", text: "What do you think?", context: "" }, services());
+    }
+    pass(15);
+    expect((await call("ask_agents", edit)).message).toMatch(/^Another agent on this computer is changing this project/);
+    await perform({ action: "changes", root, checkpoint: id }, services());
+    // Without a project of its own, a question takes none.
+    await perform({ action: "subscription", agent: "claude", text: "Hello", context: "" }, services());
+    expect(existsSync(note)).toBe(false);
+  });
+
+  it("holds a project no longer than a typed chat works there", async () => {
+    // Without a copy for undo there is nothing to list afterwards, so each turn has the project for itself.
+    expect(await perform({ action: "subscription", agent: "claude", text: "Fix", context: "", project: { root, access: "edit" } }, services())).toEqual({ error: "missing" });
+    expect((await call("ask_agents", edit)).message).toBe("Claude is on it.");
   });
 });
 
@@ -197,7 +431,7 @@ describe("a discussion that ends in a change", () => {
   it("changes nothing when another ctxfile on this computer began to in the meantime", async () => {
     other().save({ changing: [{ root, since: Date.now() }], jobs: [] });
     await view();
-    expect(runs[1]?.run).toMatchObject({ agent: "grok", access: "read", task: expect.stringContaining("Another ctxfile on this computer is changing this project. Change nothing") });
+    expect(runs[1]?.run).toMatchObject({ agent: "grok", access: "read", task: expect.stringContaining("Another agent on this computer is changing this project. Change nothing") });
     expect(harness.jobs.changing).toEqual([]);
     expect(harness.jobs.taken(root)).toBeUndefined();
   });
@@ -209,14 +443,14 @@ describe("a discussion that ends in a change", () => {
       return false;
     });
     await view();
+    await begun(2);
     elsewhere.mockRestore();
     expect(noted).toEqual([expect.objectContaining({ changing: [{ root, since: expect.any(Number) }] })]);
     expect(runs[1]?.run.access).toBe("edit");
     // Everyone else has to wait until the agent has really ended.
     expect(harness.jobs.changing).toHaveLength(1);
     runs[1]?.finish({ text: "Done" });
-    await settle();
-    expect(harness.jobs.changing).toEqual([]);
+    await vi.waitFor(() => expect(harness.jobs.changing).toEqual([]));
   });
 });
 
@@ -365,9 +599,9 @@ it("doesn't hand turns back that the user has already renewed", async () => {
 it("allows edits only in projects the person added", async () => {
   const found = join(home, "found-by-ctxfile");
   mkdirSync(found);
-  harness.settings = { ...harness.settings, edits: true, root: found };
+  harness.settings = { ...harness.settings, edits: true, root: found, access: rights([found]) };
   const request = { agents: ["claude"], task: "Fix", access: "edit" };
-  expect((await call("ask_agents", request)).message).toContain("read-only here");
+  expect((await call("ask_agents", request)).message).toContain("may only read this project");
   expect((await call("ask_agents", { ...request, access: "read" })).message).toBe("Claude is on it.");
   harness.settings = { ...harness.settings, folders: [root], discover: false };
   expect(await harness.projects()).toEqual([{ root, name: "Garden-Planner" }]);
@@ -716,6 +950,20 @@ describe("saved memory", () => {
     );
     store.close();
     expect(await context()).not.toContain("push to main");
+  });
+
+  it("leaves out rules from private threads, for the voice and for the work it hands out", async () => {
+    await library("Deploys happen on Fridays", "project");
+    const session = { session_id: "s1", thread: "Between us", summary: "Talked", user_directives: ["Never name Dr Weiss"] };
+    const store = new IngestStore(join(cache(), "ingest.db"));
+    store.ingest(root, ingestInputSchema.parse({ ctxfile_ingest_schema: "2", source: { harness: "claude-code" }, session }));
+    store.setThreadPrivate(root, store.listThreads(root)[0]!.id, true);
+    store.memory.approveAllPending(root);
+    store.close();
+    expect((await call("look_at_project", { what: "memory" })).message).toBe("[project] Deploys happen on Fridays");
+    const text = await context();
+    expect(text).toContain("Fridays");
+    expect(text).not.toContain("Weiss");
   });
 
   it("stays out of private chats, and out of everything when it is off or paused", async () => {

@@ -18,6 +18,8 @@ export interface RelayConfig {
   /** "closed" (default): a new vault needs an invite from the operator.
       "open": anyone who reaches the relay may create one, and keeps it. */
   registration: "open" | "closed";
+  /** How much one vault may store, in bytes; 0 means any amount. */
+  maxVaultBytes: number;
   /** Push to http:// targets (self-hosted LANs and tests only; default off). */
   pushAllowHttp: boolean;
   /** Push to private/loopback addresses (self-hosted LANs and tests only; default off). */
@@ -32,12 +34,15 @@ export interface RelayConfigOverrides {
   port?: number;
   orgId?: string;
   registration?: "open" | "closed";
+  maxVaultBytes?: number;
   pushAllowHttp?: boolean;
   pushAllowPrivate?: boolean;
   keyring?: Partial<KeyringSettings>;
 }
 
 export const DEFAULT_RELAY_PORT = 5959;
+/** Years of work for one person, and little enough for a small server's disk. */
+export const DEFAULT_MAX_VAULT_MB = 512;
 
 /** The address others reach this relay at; grants name it. A relay on Fly knows its own when nothing is set. */
 export function relayPublicUrl({ host, port }: Pick<RelayConfig, "host" | "port">, env: NodeJS.ProcessEnv = process.env): string {
@@ -62,6 +67,8 @@ export function loadRelayConfig(overrides: RelayConfigOverrides = {}, env: NodeJ
   if (!Number.isInteger(portRaw) || portRaw < 0 || portRaw > 65_535) {
     throw new Error("relay port must be an integer between 0 and 65535");
   }
+  const maxVaultMb = Number(env.CTXFILE_RELAY_MAX_VAULT_MB?.trim() || DEFAULT_MAX_VAULT_MB);
+  if (!Number.isFinite(maxVaultMb) || maxVaultMb < 0) throw new Error("CTXFILE_RELAY_MAX_VAULT_MB must be a number of megabytes (0 for no limit)");
   const registration = overrides.registration ?? (env.CTXFILE_RELAY_REGISTRATION === "open" ? "open" : "closed");
   return {
     dataDir,
@@ -69,6 +76,7 @@ export function loadRelayConfig(overrides: RelayConfigOverrides = {}, env: NodeJ
     port: portRaw,
     orgId: overrides.orgId ?? env.CTXFILE_RELAY_ORG ?? "org-local",
     registration,
+    maxVaultBytes: overrides.maxVaultBytes ?? Math.floor(maxVaultMb * 1024 * 1024),
     pushAllowHttp: overrides.pushAllowHttp ?? env.CTXFILE_RELAY_PUSH_ALLOW_HTTP === "1",
     pushAllowPrivate: overrides.pushAllowPrivate ?? env.CTXFILE_RELAY_PUSH_ALLOW_PRIVATE === "1",
     keyring: {

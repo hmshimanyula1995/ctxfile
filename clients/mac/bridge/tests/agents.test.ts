@@ -137,6 +137,25 @@ describe("agents in a project", () => {
     await vi.waitFor(() => expect(() => process.kill(worker, 0)).toThrow(), { timeout: 2000 });
   });
 
+  it.each([
+    ["when the user says stop", true, "setInterval(() => {}, 1000);"],
+    ["when it is done", false, "setTimeout(() => {" + (answers.codex ?? "") + "}, 1000);"],
+  ])("ends what a command left in the background, even if the command was over at once, %s", async (_, stops, rest) => {
+    // "npm run dev &": the shell is gone before anyone looks, and with it the only one that knew whose this is.
+    // Not a program of Apple's, because a Mac doesn't show the mark of those.
+    writeFileSync(join(home, "server.cjs"), `process.on("SIGTERM", () => {}); require("node:fs").writeFileSync(${JSON.stringify(join(home, "left"))}, process.pid + "\\n"); setInterval(() => {}, 1000);`);
+    const command = `'${process.execPath}' '${join(home, "server.cjs")}' &`;
+    program("codex", `require('node:child_process').spawn('/bin/sh', ['-c', ${JSON.stringify(command)}], { detached: true, stdio: 'ignore' }).unref(); ${rest}`);
+    const stop = new AbortController();
+    const result = run("chatgpt", { signal: stop.signal, access: "edit" });
+    await vi.waitFor(() => expect(readFileSync(join(home, "left"), "utf8")).toMatch(/\d+\n/), { timeout: 5000 });
+    if (stops) stop.abort();
+    await result;
+    const id = Number(readFileSync(join(home, "left"), "utf8"));
+    const left = running(id) && process.kill(id, "SIGKILL");
+    expect(left).toBe(false);
+  });
+
   it("describes failures in words, never raw output", async () => {
     program("claude", "say({ type: 'result', subtype: 'error_max_turns' });");
     expect(await run("claude")).toEqual({ error: "couldn’t finish" });
@@ -179,7 +198,7 @@ describe("agents in a project", () => {
     const started = Date.now();
     program("claude", helper + (answers.claude ?? ""));
     expect(await run("claude")).toMatchObject({ text: "Looks fine [REDACTED:api-key]" });
-    process.kill(helperID());
+    if (running(helperID())) process.kill(helperID());
     program("claude", helper + "setInterval(() => {}, 1000);");
     const stop = new AbortController();
     const result = run("claude", { signal: stop.signal });
@@ -196,7 +215,7 @@ describe("agents in a project", () => {
       const loop = "trap '' TERM; echo $$ > " + JSON.stringify(join(home, name)) + "; while :; do sleep 0.1; done";
       return `require('node:child_process').spawn('/bin/sh', ['-c', ${JSON.stringify(loop)}], { detached: ${detached}, stdio: 'ignore' }).unref();`;
     };
-    // A client takes a while. One that is done at once has nothing in a group of its own yet.
+    // Apple's own programs don't show their mark, so on a Mac these are only found while the client is there.
     program("claude", left("near", false) + left("far", true) + "setTimeout(() => {" + (answers.claude ?? "") + "}, 2500);");
     expect(await run("claude")).toMatchObject({ text: "Looks fine [REDACTED:api-key]" });
     const alive = ["near", "far"].filter((name) => {

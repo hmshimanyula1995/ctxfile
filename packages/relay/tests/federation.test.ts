@@ -17,7 +17,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { loadRelayConfig } from "../src/config.js";
 import { redeemFederatedGrant, threadForPartner } from "../src/federation.js";
 import { createRelayContext, startRelay, type RelayContext, type RunningRelay } from "../src/http.js";
-import type { FederationGrantDoc } from "../src/org.js";
+import { signGrantDoc, type FederationGrantDoc, type OrgIdentity } from "../src/org.js";
 import { loadVaultPayloads, loadView, unwrapDataKey, writeSession } from "../src/vault-view.js";
 
 /**
@@ -113,7 +113,7 @@ const thread = (more: Partial<ThreadSyncPayload> = {}): ThreadSyncPayload => ({
 });
 
 /** Redeems a grant for thread Launch from a partner whose hub answers with these records. */
-function imports(records: unknown[], from: Partial<FederationGrantDoc> = {}, title = "Launch") {
+function imports(records: unknown[], from: Partial<FederationGrantDoc> = {}, title = "Launch", signer?: OrgIdentity) {
   const doc: FederationGrantDoc = {
     gid: "g-1", issuer_org: "org-partner", issuer_url: "https://partner.example", audience_org: "org-home", vault_id: "partner-vault",
     thread_title: title, permission: "read", exp: Date.now() + 60_000, ...from,
@@ -122,7 +122,7 @@ function imports(records: unknown[], from: Partial<FederationGrantDoc> = {}, tit
     db: home.ctx.db,
     keyring: home.ctx.keyring,
     org: home.ctx.org,
-    grantB64: Buffer.from(JSON.stringify({ doc, sig: "" })).toString("base64url"),
+    grantB64: Buffer.from(JSON.stringify({ doc, sig: signer ? signGrantDoc(signer, doc) : "" })).toString("base64url"),
     targetVaultId: home.vault.vaultId,
     fetchImpl: async () => Response.json({ thread_title: title, permission: "read", payloads: records }),
   });
@@ -138,6 +138,20 @@ describe("importing a partner's thread", () => {
     expect(await session(home, "s-1")).toEqual(before);
     expect(await summaries(home)).toEqual(["Launch: Their launch plan.", "Payroll: Our own numbers."]);
     expect((await sessions(home)).find((s) => s.thread_title === "Launch")?.transcript).toBeNull();
+  });
+
+  it("stores the thread before its sessions, and writes down what came in, also when the vault gets full", async () => {
+    const { db } = home.ctx;
+    const limit = 512 * 1024 * 1024;
+    // Counted once, from then on this number is kept up.
+    await saves(home, "s-0", "Other", "Ours.");
+    db.db.prepare("UPDATE vaults SET stored_bytes = ? WHERE id = ?").run(limit - 9_000, home.vault.vaultId);
+    const long = "word ".repeat(1_400);
+    await expect(imports([theirs("s-1", long), theirs("s-2", long), theirs("s-3", long), thread()])).rejects.toThrow(/full/);
+    expect((await all(home)).filter((p) => p.kind === "thread").map((p) => p.title).sort()).toEqual(["Launch", "Other"]);
+    expect((await sessions(home)).map((s) => s.session_id)).toHaveLength(2);
+    const row = db.db.prepare("SELECT detail FROM audit WHERE action = 'federation.import'").get() as { detail: string };
+    expect(JSON.parse(row.detail)).toMatchObject({ thread: "Launch", imported: 2 });
   });
 
   it("does not let the partner rewrite our sessions or our thread of the same name", async () => {
@@ -367,7 +381,7 @@ describe("a session of ours that a partner hands back", () => {
   });
   const handedBack: [string, () => Promise<unknown>][] = [
     ["", async () => redeem(home, await issue(partner, home, "Launch"))],
-    [" by a hub of an earlier version", () => imports(earlier)],
+    [" by a hub of an earlier version", () => imports(earlier, {}, "Launch", partner.ctx.org)],
   ];
 
   describe.each(handedBack)("as it was%s", (_by, comesBack) => {
@@ -464,6 +478,43 @@ describe("two hubs", () => {
     expect(sent).toContain('"deleted":true');
     expect(sent).not.toMatch(/regretted|private/i);
     expect(await summaries(partner)).toEqual([]);
+  });
+
+  it("can't be fetched by a hub that made up another grant with the same id", async () => {
+    const [partner, thief] = [await openHub("org-partner"), await openHub("org-thief")];
+    await saves(home, "a", "Launch", "Our plan.");
+    const grant = await issue(home, partner, "Launch");
+    const { doc } = JSON.parse(Buffer.from(grant, "base64url").toString("utf8")) as { doc: FederationGrantDoc };
+    // The thief knows the real grant, and gets the partner to redeem one that leads to the thief.
+    const bait: FederationGrantDoc = { ...doc, issuer_org: "org-thief", issuer_url: "https://thief.example" };
+    const forged = Buffer.from(JSON.stringify({ doc: bait, sig: signGrantDoc(thief.ctx.org, bait) })).toString("base64url");
+    let caught = "";
+    await redeem(partner, forged, async (_url, init) => {
+      caught = (JSON.parse(String(init?.body)) as { redemption_sig_b64: string }).redemption_sig_b64;
+      return Response.json({ payloads: [] });
+    });
+    const stolen = await fetch(`${home.relay.publicUrl}/v1/federation/redeem`, {
+      method: "POST",
+      body: JSON.stringify({ grant_b64: grant, requester_org: "org-partner", redemption_sig_b64: caught }),
+    });
+    expect(stolen.status).toBe(403);
+    expect(await stolen.text()).toContain("redemption signature invalid");
+    expect(await redeem(partner, grant)).toMatchObject({ imported: 2 });
+  });
+
+  it("aren't asked for when a hub we know didn't sign the grant, and can't fill our memory", async () => {
+    const partner = await openHub("org-partner");
+    await saves(partner, "a", "Launch", "Their plan.");
+    const grant = await issue(partner, home, "Launch");
+    home.ctx.db.trustOrg("org-partner", partner.ctx.org.publicKeyPem);
+    const signed = JSON.parse(Buffer.from(grant, "base64url").toString("utf8")) as { doc: FederationGrantDoc; sig: string };
+    const changed = Buffer.from(JSON.stringify({ ...signed, doc: { ...signed.doc, issuer_url: "https://thief.example" } })).toString("base64url");
+    let asked = 0;
+    await expect(redeem(home, changed, async () => ((asked += 1), Response.json({ payloads: [] })))).rejects.toThrow(/not signed by org "org-partner"/);
+    expect(asked).toBe(0);
+    const endless = new ReadableStream({ pull: (stream) => stream.enqueue(new Uint8Array(8 * 1024 * 1024)) });
+    await expect(redeem(home, grant, async () => new Response(endless))).rejects.toThrow(/larger than 64 MB/);
+    expect(await redeem(home, grant)).toMatchObject({ imported: 2 });
   });
 
   it("refuse a stranger's redemption without writing down what they sent", async () => {

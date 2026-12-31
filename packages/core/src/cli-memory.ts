@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { confirmOnTerminal } from "./cli-tasks.js";
 import { loadConfig } from "./config.js";
 import { formatIngestErrors, ingestInputSchema, type ThreadSummary } from "./ingest.js";
 import {
@@ -29,7 +30,7 @@ export const MEMORY_USAGE = `memory (imported memory: what assistants know about
   import            Import a pasted export (JSON or a reply containing a \`\`\`json block)
                     from stdin or --file <path> [--harness <id>]
   list              Show memories [--scope global|project|all] [--pending]
-  approve <id>      Approve a pending instruction/identity entry (--all for every pending one)
+  approve <id>      Approve a pending instruction/identity entry, --all for every pending one (asks to confirm)
   reject <id>       Reject a memory (it stays rejected on re-import)
   export            Print approved/active memory [--format md|json] [--scope global|project|all]
 
@@ -130,17 +131,17 @@ export function formatThread(t: ListedThread): string {
   return `#${t.id}  "${singleLine(t.title)}"${t.private ? "  [private]" : ""}  ${t.sessionCount} session${t.sessionCount === 1 ? "" : "s"}  last active ${t.lastActiveAt}${via}\n`;
 }
 
-function withStore<T>(args: MemoryArgs, fn: (store: IngestStore, root: string) => T): T {
+async function withStore(args: MemoryArgs, fn: (store: IngestStore, root: string) => void | Promise<void>): Promise<void> {
   const config = loadConfig({ root: args.root, configPath: args.configPath });
   const store = new IngestStore(path.join(config.cacheDir, "ingest.db"));
   try {
-    return fn(store, config.root);
+    await fn(store, config.root);
   } finally {
     store.close();
   }
 }
 
-export function runMemory(argv: string[]): void {
+export async function runMemory(argv: string[], { confirm = confirmOnTerminal }: { confirm?: (question: string) => Promise<boolean> } = {}): Promise<void> {
   const sub = argv[0];
   const args = parseMemoryArgs(argv.slice(1));
 
@@ -158,7 +159,7 @@ export function runMemory(argv: string[]): void {
     if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new Error("the export must be a JSON object");
     const parsed = memoryInputSchema.safeParse(withMemoryDefaults(raw as Record<string, unknown>, args.harness ?? "paste"));
     if (!parsed.success) throw new Error(formatMemoryErrors(parsed.error, "memory import"));
-    withStore(args, (store, root) => {
+    await withStore(args, (store, root) => {
       const result = store.memory.import(root, parsed.data);
       console.error(`ctxfile: ${describeMemoryImport(result, parsed.data.scope, parsed.data.complete, parsed.data.part, "human")}`);
     });
@@ -166,7 +167,7 @@ export function runMemory(argv: string[]): void {
   }
 
   if (sub === "list" || sub === undefined) {
-    withStore(args, (store, root) => {
+    await withStore(args, (store, root) => {
       const records = store.memory.list(root, { scope: args.scope ?? "all", status: args.pending ? "pending" : "all" });
       if (records.length === 0) {
         console.error(
@@ -182,22 +183,29 @@ export function runMemory(argv: string[]): void {
   }
 
   if (sub === "approve") {
-    withStore(args, (store, root) => {
-      if (args.all) {
-        const n = store.memory.approveAllPending(root);
-        console.error(`ctxfile: approved ${n} pending memor${n === 1 ? "y" : "ies"}`);
+    await withStore(args, async (store, root) => {
+      const id = args.all ? null : parseId(args.positional[0], "memory approve");
+      const waiting = store.memory.list(root, { status: "pending" }).filter((record) => id === null || record.id === id);
+      if (waiting.length === 0) {
+        console.error(id === null ? "ctxfile: nothing awaits approval" : `ctxfile: no pending memory #${id} visible from this project`);
         return;
       }
-      const id = parseId(args.positional[0], "memory approve");
-      console.error(
-        store.memory.approve(root, id) ? `ctxfile: approved memory #${id}` : `ctxfile: no pending memory #${id} visible from this project`
-      );
+      // An agent wrote them, and once approved every agent follows them. So only the user can say yes, to what they saw.
+      for (const record of waiting) console.error(`#${record.id}  ${record.scope}  ${record.category}  (${singleLine(record.sources.join(", "))})\n  ${singleLine(record.text)}`);
+      if (!(await confirm(`Approve ${waiting.length === 1 ? "this? Every agent then takes it" : `these ${waiting.length}? Every agent then takes them`} as your word.`))) {
+        console.error("ctxfile: nothing approved");
+        return;
+      }
+      const approved = waiting.filter((record) => store.memory.approve(root, record.id, Date.now(), record));
+      const changed = waiting.filter((record) => !approved.includes(record));
+      if (approved.length > 0) console.error(id === null ? `ctxfile: approved ${approved.length} pending memor${approved.length === 1 ? "y" : "ies"}` : `ctxfile: approved memory #${id}`);
+      if (changed.length > 0) console.error(`ctxfile: not approved, because ${changed.length === 1 ? "it" : "they"} changed while you were asked: ${changed.map((record) => `#${record.id}`).join(", ")}. Look again with: ctxfile memory list --pending`);
     });
     return;
   }
 
   if (sub === "reject" || sub === "rm") {
-    withStore(args, (store, root) => {
+    await withStore(args, (store, root) => {
       const id = parseId(args.positional[0], "memory reject");
       console.error(
         store.memory.reject(root, id)
@@ -209,7 +217,7 @@ export function runMemory(argv: string[]): void {
   }
 
   if (sub === "export") {
-    withStore(args, (store, root) => {
+    await withStore(args, (store, root) => {
       const scope = args.scope ?? "all";
       const records = store.memory.list(root, { scope, status: "active" });
       if (args.format === "json") {
@@ -232,12 +240,12 @@ export function runMemory(argv: string[]): void {
 }
 
 /** `ctxfile ingest import`: the paste door for session digests. */
-export function runIngestImport(argv: string[]): void {
+export async function runIngestImport(argv: string[]): Promise<void> {
   const args = parseMemoryArgs(argv);
   const raw = extractJsonPayload(readInput(args.file));
   const parsed = ingestInputSchema.safeParse(raw);
   if (!parsed.success) throw new Error(formatIngestErrors(parsed.error, "ingest import"));
-  withStore(args, (store, root) => {
+  await withStore(args, (store, root) => {
     const result = store.ingest(root, parsed.data, Date.now(), "ingest_context");
     const thread = result.threadTitle ? ` to thread "${result.threadTitle}"` : "";
     console.error(`ctxfile: imported session ${result.sessionId} (rev ${result.revision}, ${result.action})${thread}`);

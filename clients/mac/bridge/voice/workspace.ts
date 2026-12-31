@@ -1,5 +1,10 @@
+import type { FileAccess } from "../harness/harness.js";
 import type { Configuration } from "./local.js";
 import type { Station } from "./station.js";
+
+/** Work by voice takes no tools or rules of the user's own along, so "full" is no more than changing files here. */
+const rights = (access: Configuration["access"]): Record<string, FileAccess> =>
+  Object.fromEntries(Object.entries(access).flatMap(([root, value]) => (value === "talk" ? [] : [[root, value === "read" ? "read" : "edit"]])));
 
 /** Follows the app: what agents may do, the chat that is open there, and the voice. "phones" opens and closes the way in for them. */
 export function follow(station: Station, phones: (on: boolean, port?: number) => void): (value: Configuration) => void {
@@ -11,9 +16,9 @@ export function follow(station: Station, phones: (on: boolean, port?: number) =>
     // A project chosen by voice stays until the person picks a different one in the app.
     const moved = value.root !== root;
     root = value.root;
-    const { edits, control, memory, folders, reference, provider, key, model, voice, endpoint } = value;
+    const { edits, control, memory, folders, access, reference, provider, key, model, voice, endpoint } = value;
     // First, because it takes rights away, and because a conversation that starts afresh below is told about it.
-    harness.settings = { edits, control, memory, models: value.models, folders, discover: true, root: moved ? root : harness.settings.root };
+    harness.settings = { edits, control, memory, models: value.models, folders, access: rights(access), discover: true, root: moved ? root : harness.settings.root };
     phones(value.phone, value.port);
     const picked = JSON.stringify(value.models);
     if (picked !== models) harness.recheck();

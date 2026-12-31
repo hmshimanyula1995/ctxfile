@@ -191,21 +191,31 @@ describe.each(["save_session", "ingest_context"] as const)("a handoff grant savi
     expect(desk.list(root)[0]!.transcript).toBeNull();
   });
 
-  it("updates a session that is in its thread, and its own saves under the id it chose", async () => {
+  it("adds to its thread without changing what others saved there, and updates its own saves", async () => {
     deskSaves("b-1", "Website", "Built the landing page.", "USER: make it blue.");
     await deskSyncs();
+    const before = await sessionNamed("b-1");
     const guest = await recipient("Website");
 
-    const shared = await call(guest, door, args("b-1", "Landing page, now green."));
-    expect(savedId(shared)).toBe("b-1");
-    expect(await sessionNamed("b-1")).toMatchObject({ summary: "Landing page, now green.", revision: 2, transcript: "USER: make it blue." });
+    const theirs = savedId(await call(guest, door, args("b-1", "gone")));
+    expect(theirs).not.toBe("b-1");
+    expect(await sessionNamed("b-1")).toEqual(before);
+    expect(await sessionNamed(theirs)).toMatchObject({ summary: "gone", revision: 1, thread_title: "Website", transcript: null });
 
     const first = savedId(await call(guest, door, args("mine", "Part one.")));
     const again = savedId(await call(guest, door, args("mine", "Parts one and two.")));
     const byItsNewId = savedId(await call(guest, door, args(first, "All parts.")));
     expect([again, byItsNewId]).toEqual([first, first]);
     expect(await sessionNamed(first)).toMatchObject({ summary: "All parts.", revision: 3, thread_title: "Website" });
-    expect((await storedSessions()).length).toBe(2);
+    expect((await storedSessions()).length).toBe(3);
+    // Another guest doesn't change it either, and nobody changes what the owner did with it.
+    const other = await recipient("Website");
+    expect(savedId(await call(other, door, args(first, "Overwritten.")))).not.toBe(first);
+    await deskSyncs();
+    desk.ingest(root, ingestInputSchema.parse({ ctxfile_ingest_schema: "2", source: { harness: "cursor" }, session: { session_id: first, summary: "As the owner put it.", thread: "Website" } }), Date.now() + 60_000, "save_session");
+    await deskSyncs();
+    expect(savedId(await call(guest, door, args("mine", "Once more.")))).not.toBe(first);
+    expect(await sessionNamed(first)).toMatchObject({ summary: "As the owner put it." });
   });
 
   it("keeps its session ids within what a device accepts", async () => {

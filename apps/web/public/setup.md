@@ -56,7 +56,7 @@ What it does, so you can explain it:
 - Clients with their own command (Claude Code, Codex CLI, Gemini CLI, VS Code, Copilot CLI, Amp, Hermes, OpenClaw) are configured through that command.
 - JSON configs (Cursor, Windsurf, Zed, Cline, Claude Desktop, OpenCode, Warp, Kiro, Junie, Visual Studio) are merged: only the `ctxfile` entry is added, every other server is kept, and the previous file is backed up. Global backups use `<file>.ctxfile-backup`. Project backups go in `~/.ctxfile/client-backups`. Never commit backups. Review project configs for private settings before sharing them.
 - Goose, LM Studio, JetBrains AI Assistant, and Mistral Vibe get a one-click install link or the exact snippet to paste; nothing is written for them.
-- A config with comments, or one that already has a different `ctxfile` entry, is left untouched and the exact snippet is printed for the user to paste.
+- A config with comments, or one that already has a different `ctxfile` entry, is left untouched and the exact snippet is printed for the user to paste. The `npx` entry that earlier versions wrote is replaced, because npx could start a program of the open project with it.
 - Each client gets the project the way it can use it: a `${workspaceFolder}` placeholder where the client expands it, `.` where it starts servers in the project, and this project's absolute path for desktop apps that do neither.
 
 To see the exact config, command, or one-click install link for one client without changing anything: `ctxfile connect --print <client>`.

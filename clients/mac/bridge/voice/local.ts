@@ -3,7 +3,7 @@ import type { Readable, Writable } from "node:stream";
 import { z } from "zod";
 import { agentIDs, type AgentID, type StationFrame } from "../../shared/voice.js";
 import { sequence } from "../harness/discussion.js";
-import type { Job } from "../harness/jobs.js";
+import type { Changes, Job } from "../harness/jobs.js";
 import { commandFrame } from "./channel.js";
 import { voiceProviders, type VoiceProvider } from "./provider.js";
 import type { Station } from "./station.js";
@@ -26,6 +26,8 @@ export const configuration = z.strictObject({
   models: z.partialRecord(z.enum(agentIDs), z.string().max(128)).default({}),
   root: z.string().startsWith("/").optional(),
   folders: z.array(z.string().startsWith("/")).max(FOLDERS).default([]),
+  /** How far agents may go in each project. In any other they see no files. */
+  access: z.record(z.string().startsWith("/"), z.enum(["talk", "read", "edit", "full"])).default({}),
   reference: z.string().max(REFERENCE).default(""),
   /** The thread that is open in the app. Work remembers which one it came from. */
   thread: z.string().max(64).optional(),
@@ -49,6 +51,7 @@ const least: Configuration = {
   memory: false,
   models: {},
   folders: [],
+  access: {},
   reference: "",
   private: true,
   phone: false,
@@ -64,17 +67,18 @@ const refusals: Partial<Record<string, string>> = {
   models: "The name of an agent’s model can’t be used, so the usual one is.",
   folders: "Voice can work in " + FOLDERS + " projects at most, so the rest are left out.",
 };
-const switches = ["edits", "control", "memory", "private", "phone", "attentive", "hears"];
+const switches = ["edits", "access", "control", "memory", "private", "phone", "attentive", "hears"];
 
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 
 /** The part of a list or a text that can still be used. */
 function rest(name: string, value: unknown): Partial<Configuration> {
-  const { models, folders } = configuration.shape;
+  const { models, folders, access } = configuration.shape;
   if (name === "folders" && Array.isArray(value))
     return { folders: value.filter((folder) => folders.safeParse([folder]).success).slice(0, FOLDERS) };
   if (name === "models" && isRecord(value))
     return { models: Object.assign({}, ...Object.entries(value).map(([agent, model]) => models.safeParse({ [agent]: model }).data)) };
+  if (name === "access" && isRecord(value)) return { access: Object.assign({}, ...Object.entries(value).map(([root, right]) => access.safeParse({ [root]: right }).data)) };
   // The newest is at the end.
   if (name === "reference" && typeof value === "string") return { reference: value.slice(-REFERENCE) };
   // The key belongs to the service at that address and to no other.
@@ -126,16 +130,20 @@ export interface FinishedJob {
   state: Job["state"];
   /** In the order they came. Without an agent, the user said it during a discussion. */
   replies: { agent?: AgentID; text: string; model?: string }[];
+  /** What it changed, and by what the app can take that back. */
+  changes?: Changes;
+  /** It may have changed files, and nobody could tell which. */
+  unlisted?: boolean;
 }
 
 export function finishedJob(job: Job): FinishedJob {
-  const { id, lead, task, state, place, root } = job;
+  const { id, lead, task, state, place, root, changes, unlisted } = job;
   const replies = sequence(job).flatMap((item) => {
     if (!item.text) return [];
     if (!("agent" in item)) return [{ text: item.text }];
     return [{ agent: item.agent, text: item.text, ...(item.model ? { model: item.model.name } : {}) }];
   });
-  return { id, thread: place.thread, ...(root ? { root } : {}), lead, task, state, replies };
+  return { id, thread: place.thread, ...(root ? { root } : {}), lead, task, state, replies, ...(changes ? { changes } : {}), ...(unlisted ? { unlisted } : {}) };
 }
 
 /** Speaks newline-delimited JSON with the app that started this process. Nothing listens on the network. */

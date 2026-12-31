@@ -1,8 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { realPath } from "./paths.js";
+import { findProgram, safeEnvironment } from "./programs.js";
 import { placeInProject } from "./project-files.js";
+import { UserError } from "./user-error.js";
 
 /**
  * `ctxfile hooks install`: a managed pre-commit block that regenerates the
@@ -32,15 +34,21 @@ export interface HookInstallResult {
   action: HookInstallAction;
 }
 
+/** What the user's own git says about this folder; one that comes with the project is never run. */
+function askGit(root: string, ...question: string[]): string {
+  const { file } = findProgram(["git"], root);
+  if (file === null) throw new UserError("git isn't installed on this computer.");
+  return execFileSync(file, ["-C", root, "rev-parse", ...question], { encoding: "utf8", env: safeEnvironment(root), stdio: ["ignore", "pipe", "ignore"] }).trim();
+}
+
 /** Resolves the hooks directory via git itself, so worktrees and custom
     core.hooksPath layouts are handled correctly. */
 export function resolveHooksDir(root: string): string {
   let out: string;
   try {
-    out = execFileSync("git", ["-C", root, "rev-parse", "--git-path", "hooks"], {
-      encoding: "utf8",
-    }).trim();
-  } catch {
+    out = askGit(root, "--git-path", "hooks");
+  } catch (error) {
+    if (error instanceof UserError) throw error;
     throw new Error(`"${root}" is not a git repository (hooks need one)`);
   }
   return path.isAbsolute(out) ? out : path.resolve(root, out);
@@ -50,7 +58,7 @@ export function resolveHooksDir(root: string): string {
 function pathInProject(root: string, file: string): string | null {
   let top: string;
   try {
-    top = realPath(execFileSync("git", ["-C", root, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim());
+    top = realPath(askGit(root, "--show-toplevel"));
   } catch {
     return null; // a repository without files
   }
@@ -71,8 +79,24 @@ function resolveHook(root: string): string {
   return hookPath;
 }
 
+const SHELL_SCRIPT = /^#!.*[\\/ ](?:ba|da|k|z)?sh(?:\.exe)?(?:\s|$)/;
+
+/** ctxfile's lines are shell script. In anything else they would stop every commit. */
+function assertShellScript(hookPath: string, content: string): void {
+  const [first = ""] = content.split("\n");
+  // Without a first line that says so, git has the shell run it.
+  if (SHELL_SCRIPT.test(first) || (!first.startsWith("#!") && !content.includes("\0"))) return;
+  throw new UserError(
+    `${hookPath} isn't a shell script, so ctxfile left it as it is. Have it run these two commands before each commit:\n` +
+      "  ctxfile export --profile repo-safe\n  git add .ctxfile/context.json .ctxfile/context.md"
+  );
+}
+
 export function installHook(root: string): HookInstallResult {
   const hookPath = resolveHook(root);
+  if (lstatSync(hookPath, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    throw new UserError(`${hookPath} is a link, so ctxfile left it as it is: it can lead to other files of yours. Put a real file there and try again.`);
+  }
   mkdirSync(path.dirname(hookPath), { recursive: true });
 
   if (!existsSync(hookPath)) {
@@ -89,6 +113,7 @@ export function installHook(root: string): HookInstallResult {
     return { hookPath, action: "updated" };
   }
 
+  assertShellScript(hookPath, existing);
   writeFileSync(hookPath, `${existing.trimEnd()}\n\n${HOOK_BLOCK}\n`, "utf8");
   chmodSync(hookPath, 0o755);
   return { hookPath, action: "appended" };

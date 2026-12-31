@@ -4,7 +4,9 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runAllow, runCleanup, runSessions } from "../src/cli-access.js";
 import { loadConfig } from "../src/config.js";
+import type { ContextObject } from "../src/engine/types.js";
 import { SESSION_SOURCES, sessionSources, setSessionSources, settingsAllowed } from "../src/permissions.js";
+import { SnapshotCache } from "../src/storage/cache.js";
 
 describe("what the user allows from the terminal", () => {
   let home: string;
@@ -66,6 +68,38 @@ describe("what the user allows from the terminal", () => {
   });
 
   describe("ctxfile sessions", () => {
+    it("deletes the snapshots that can hold what is closed now", async () => {
+      const cache = new SnapshotCache(path.join(loadConfig({ root }).cacheDir, "cache.db"));
+      const kept = () => [root, "/another"].map((project) => cache.latest(project, 60_000) !== null);
+      try {
+        for (const project of [root, "/another"]) cache.save(project, { meta: { tokensUsed: 1 } } as ContextObject);
+        await runSessions(["on", "--root", root], deps());
+        expect(kept()).toEqual([true, true]);
+        await runSessions(["off", "codex", "--root", root], deps());
+        expect(kept()).toEqual([false, true]);
+        // Also where the project kept its data before.
+        const before = new SnapshotCache(path.join(home, ".ctxfile", "cache.db"));
+        before.save(root, { meta: { tokensUsed: 1 } } as ContextObject);
+        await runSessions(["on", "codex", "--root", root], deps());
+        await runSessions(["off", "codex", "--root", root], deps());
+        expect(before.latest(root, 60_000)).toBeNull();
+        before.close();
+        // And where another project keeps it.
+        const other = path.join(home, "other");
+        mkdirSync(other);
+        writeFileSync(path.join(other, ".ctxfile.json"), JSON.stringify({ cacheDir: path.join(home, "own-data") }));
+        confirm.mockResolvedValue(true);
+        await runAllow(["--root", other], deps());
+        const elsewhere = new SnapshotCache(path.join(home, "own-data", "cache.db"));
+        elsewhere.save(other, { meta: { tokensUsed: 1 } } as ContextObject);
+        await runSessions(["off", "codex", "--everywhere", "--root", other], deps());
+        expect([...kept(), elsewhere.latest(other, 60_000) !== null]).toEqual([false, false, false]);
+        elsewhere.close();
+      } finally {
+        cache.close();
+      }
+    });
+
     it("turns tools on after a yes, off without one, and lists them", async () => {
       await runSessions(["on", "codex", "aider", "--root", root], deps());
       expect(sessionSources(root, home)).toEqual(["codex", "aider"]);

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -212,6 +212,70 @@ describe.skipIf(process.platform === "win32")("gitConnector in a project someone
     writeFileSync(path.join(other, "salaries.txt"), "x");
     git(repo, "config", "core.worktree", other);
     await expect(snapshot()).rejects.toThrow("another folder");
+  });
+
+  describe("with a .git that leads elsewhere", () => {
+    const REFUSED = "doesn't name this folder as its own";
+    let handed: string;
+    beforeEach(() => {
+      handed = path.join(dir, "handed over");
+      mkdirSync(handed);
+    });
+    const read = (root: string) => {
+      repo = root;
+      return snapshot();
+    };
+
+    it("shows nothing of another repository that a file names", async () => {
+      writeFileSync(path.join(handed, ".git"), `gitdir: ${path.join(repo, ".git")}\n`);
+      await expect(read(handed)).rejects.toThrow(REFUSED);
+    });
+
+    it("shows nothing of another repository's worktree", async () => {
+      git(repo, "worktree", "add", "-q", path.join(dir, "wt"));
+      writeFileSync(path.join(handed, ".git"), `gitdir: ${path.join(repo, ".git", "worktrees", "wt")}\n`);
+      await expect(read(handed)).rejects.toThrow(REFUSED);
+    });
+
+    it("isn't fooled by a folder of its own that borrows from another repository", async () => {
+      const own = path.join(handed, ".git");
+      mkdirSync(own);
+      for (const name of ["HEAD", "index"]) copyFileSync(path.join(repo, ".git", name), path.join(own, name));
+      writeFileSync(path.join(own, "commondir"), "../../project/.git\n");
+      writeFileSync(path.join(own, "gitdir"), `${own}\n`);
+      await expect(read(handed)).rejects.toThrow(REFUSED);
+    });
+
+    it.skipIf(process.platform === "win32")("follows no link to another repository or its branches", async () => {
+      const theirs = path.join(repo, ".git");
+      symlinkSync(theirs, path.join(handed, ".git"));
+      await expect(read(handed)).rejects.toThrow(REFUSED);
+      rmSync(path.join(handed, ".git"));
+      git(handed, "init", "-q", "-b", "main");
+      mkdirSync(path.join(handed, ".git", "objects", "info"), { recursive: true });
+      writeFileSync(path.join(handed, ".git", "objects", "info", "alternates"), `${path.join(theirs, "objects")}\n`);
+      symlinkSync(path.join(theirs, "refs", "heads", "main"), path.join(handed, ".git", "refs", "heads", "main"));
+      await expect(read(handed)).rejects.toThrow(REFUSED);
+    });
+
+    it("reads real worktrees, submodules, and a repository that names the folder", async () => {
+      const [main, worktree] = [repo, path.join(dir, "wt")];
+      git(main, "worktree", "add", "-q", "-b", "side", worktree);
+      expect((await read(worktree))?.branch).toBe("side");
+      expect((await read(main))?.branch).toBe("main");
+
+      const outer = path.join(dir, "outer");
+      git(dir, "init", "-q", "-b", "main", "outer");
+      git(outer, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", main, "inner");
+      expect((await read(path.join(outer, "inner")))?.commits).toHaveLength(1);
+
+      const apart = path.join(dir, "apart");
+      git(dir, "init", "-q", "-b", "main", `--separate-git-dir=${path.join(dir, "apart.git")}`, "apart");
+      await expect(read(apart)).rejects.toThrow(REFUSED);
+      git(apart, "config", "core.worktree", apart);
+      git(apart, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "x");
+      expect((await read(apart))?.commits).toHaveLength(1);
+    });
   });
 
   it("names files as they are, with what was staged, renamed or deleted", async () => {

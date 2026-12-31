@@ -140,7 +140,7 @@ A cockpit bound to `127.0.0.1` (token-gated URL, strict CSP, never network-expos
 **Nothing leaves your machine by default.**
 
 - The default path (files + git) makes **zero network calls**.
-- Secret-looking content (AWS keys, GitHub/Notion/Slack tokens, private keys, JWTs, quoted `password=`/`api_key=` assignments) is **redacted** before it enters the snapshot; `.env*`, key files, and credential files are **never read at all**.
+- Secret-looking content (keys and tokens of AWS, GitHub, GitLab, Google, Notion, npm, Slack and Stripe, private keys, JWTs, passwords in addresses, and quoted values of names that end like `password`, `token` or `api_key`, also in JSON) is **redacted** before it enters the snapshot; `.env*`, key files, and credential files are **never read at all**.
 - The Notion connector activates only when you set `NOTION_TOKEN`, list page IDs in config **and** say yes to them with `ctxfile allow`.
 - Summarization activates only when you set `ollama.summarize: true`, and it talks to your **local** Ollama. One on another computer also needs your yes with `ctxfile allow`.
 - **No telemetry by default.** An anonymous weekly ping (random install UUID, version, OS platform name, and four whole-number counts of how often work moves between AI tools: cross-vendor threads, handoffs saved, handoffs resumed by a different client, resumes with a suggested first prompt; never titles, ids, code, paths, or content) only runs if you explicitly set `telemetry.enabled: true` and say yes to it with `ctxfile allow`. See [privacy](https://ctxfile.dev/docs/privacy).

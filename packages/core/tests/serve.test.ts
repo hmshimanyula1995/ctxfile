@@ -146,3 +146,25 @@ describe("ctxfile serve (the HTTP door)", () => {
     await c.client.close();
   });
 });
+
+describe("ctxfile serve without tokens", () => {
+  it("answers no page from the web, not even a request that a browser sends without asking", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "cb-serve-open-"));
+    const store = new IngestStore(path.join(dir, "ingest.db"));
+    const config = loadConfig({ root: dir, env: {} });
+    const running = await startHttpServer(config, createRuntime(config, { cache: null, ingest: store, summarizer: null }), { port: 0, host: "127.0.0.1", tokens: [] });
+    const initialize = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "x", version: "1" } } });
+    const ask = (headers: Record<string, string>) =>
+      fetch(`http://127.0.0.1:${running.port}/mcp`, { method: "POST", headers: { accept: "application/json, text/event-stream", "content-type": "text/plain;application/json", ...headers }, body: initialize });
+    try {
+      for (const origin of ["https://evil.example", "http://localhost:3000", "null"]) expect((await ask({ origin })).status, origin).toBe(403);
+      expect(running.sessionCount()).toBe(0);
+      expect((await ask({})).status).toBe(200);
+      expect((await ask({ origin: `http://127.0.0.1:${running.port}` })).status).toBe(200);
+    } finally {
+      await running.close();
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

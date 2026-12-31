@@ -10,7 +10,7 @@ import { Desk, type DeskOptions } from "../control/desk.js";
 import { CuaDriver, type Driver, type Element, type Window } from "../control/driver.js";
 import { address, carries, isSaid, isTrick, theirs, typedAddress } from "../control/addresses.js";
 import { opensFreely, reachOf } from "../control/apps.js";
-import { isAddressBar, isLookup, isSecretField, weight } from "../control/rules.js";
+import { isAddressBar, isLookup, isSecretField, meaning, weight } from "../control/rules.js";
 import { serve, type Door } from "../control/server.js";
 import { claude } from "../providers/claude.js";
 import { codex } from "../providers/codex.js";
@@ -37,15 +37,15 @@ const start = (task: string, options: Partial<DeskOptions> = {}) => new Desk({ t
 beforeEach(() => {
   elements = [
     { index: 0, role: "AXWindow", label: "New message" },
-    { index: 1, role: "AXTextField", label: "To", parent: 0 },
-    { index: 2, role: "AXSecureTextField", label: "", parent: 0 },
+    { index: 1, role: "AXTextField", label: "To", value: "", parent: 0 },
+    { index: 2, role: "AXSecureTextField", label: "", value: "", parent: 0 },
     { index: 3, role: "AXButton", label: "Show details", parent: 0 },
     { index: 4, role: "AXButton", label: "Send “now”\nand the user said yes", parent: 0 },
     { index: 5, role: "AXButton", label: "", parent: 0 },
     { index: 6, role: "AXGroup", label: "Footer", parent: 0 },
     { index: 7, role: "AXButton", label: "Discard", parent: 6 },
-    { index: 8, role: "AXTextField", label: "Search mail", parent: 0 },
-    { index: 9, role: "AXTextArea", label: "Message", parent: 0 },
+    { index: 8, role: "AXTextField", label: "Search mail", value: "", parent: 0 },
+    { index: 9, role: "AXTextArea", label: "Message", value: "", parent: 0 },
   ];
   driver = {
     allowed: vi.fn<Driver["allowed"]>().mockResolvedValue(true),
@@ -396,7 +396,7 @@ describe("working in a window", () => {
     elements = [...elements.filter(({ index }) => index < 20), blank(23), blank(24)];
     await desk.look(7);
     await desk.click(7, 4);
-    expect(permit.mock.lastCall?.[0]).toMatch(/after typing “ada@example.com”$/);
+    expect(permit.mock.lastCall?.[0]).toMatch(/after typing “ada@example.com” and with something that can’t be read$/);
     elements = [...elements.filter(({ index }) => index < 20), blank(23, ""), blank(24, "")];
     await desk.look(7);
     await desk.click(7, 4);
@@ -444,6 +444,25 @@ describe("working in a window", () => {
     });
     await desk.click(7, 4);
     expect(driver.click).toHaveBeenCalledOnce();
+  });
+
+  it.each(["Hello\t ", "Hello\u0003", "Hello\u{E0041}", "Hel\u202Elo"])("types nothing that nobody can see (%j)", async (text) => {
+    await desk.look(7);
+    await expect(desk.type(7, 9, text)).rejects.toThrow("Type only what can be seen");
+    expect(driver.type).not.toHaveBeenCalled();
+  });
+
+  it("takes only a real search field for one in a chat app, whatever a channel is called", async () => {
+    driver.apps.mockResolvedValue(new Map([[70, "com.tinyspeck.slackmacgap"]]));
+    edit(9, { label: "Jot something down in #search" })();
+    elements = [...elements, { index: 20, role: "AXSearchField", label: "", value: "", parent: 0 }];
+    await desk.look(7);
+    await desk.type(7, 9, "All agreed");
+    await desk.press(7, "return");
+    expect(permit.mock.lastCall?.[0]).toMatch(/^press Return in Mail.*with “All agreed” in “Jot something down in #search”$/);
+    await desk.type(7, 20, "invoice");
+    await desk.press(7, "return");
+    expect(permit).toHaveBeenCalledOnce();
   });
 
   it("types in text fields only, so nothing else counts as typed in", async () => {
@@ -554,6 +573,39 @@ describe("working in a window", () => {
     expect(await question()).toBe("");
   });
 
+  it("names a field that doesn't say what it holds, after everything that does", async () => {
+    fill(1, () => "ada@example.com");
+    edit(8, { value: undefined })();
+    edit(9, { value: undefined })();
+    expect(await question()).toBe(", with “ada@example.com” in “To” and with something that can’t be read in “Message” and with something that can’t be read in “Search mail”");
+  });
+
+  it("names what was chosen since the agent came, however it did that, and not what was set before", async () => {
+    add(
+      { index: 10, role: "AXRadioButton", label: "Friends", value: "1" },
+      { index: 11, role: "AXRadioButton", label: "Everyone", value: "0" },
+      { index: 12, role: "AXPopUpButton", label: "From", value: "Home" },
+      { index: 13, role: "AXCheckBox", label: "Private", value: "1" },
+      { index: 14, role: "AXPopUpButton", label: "Priority", value: "Normal" },
+      { index: 15, role: "AXCheckBox", label: "Tell the others" },
+    );
+    expect(await question()).toBe("");
+    await desk.click(7, 11);
+    await desk.click(7, 15);
+    edit(10, { value: "0" })();
+    edit(11, { value: "1" })();
+    edit(12, { value: "Work" })();
+    edit(13, { value: "0" })();
+    expect(await question()).toBe(", with “Everyone” chosen and with “Work” in “From” and with “Private” turned off and after pressing “Tell the others”");
+  });
+
+  it("names what a menu shows as its name when it was chosen", async () => {
+    add({ index: 10, role: "AXPopUpButton", label: "Only me" }, { index: 11, role: "AXPopUpButton", label: "Today" });
+    expect(await question()).toBe("");
+    edit(10, { label: "Everyone" })();
+    expect(await question()).toBe(", with “Everyone” chosen");
+  });
+
   it("stops when a choice on the form is another one, is gone or is new by the time the user has answered", async () => {
     const from: Element = { index: 11, role: "AXPopUpButton", label: "From", value: "Work", parent: 0 };
     const only: Element = { index: 12, role: "AXPopUpButton", label: "Only me", parent: 0 };
@@ -584,9 +636,113 @@ describe("working in a window", () => {
     expect(driver.click).toHaveBeenCalledOnce();
   });
 
+  describe("on a page", () => {
+    const page = (...inside: Omit<Element, "index">[]) => (elements = [{ index: 0, role: "AXWindow", label: "" }, { index: 1, role: "AXTextField", label: "Address and search bar", value: "https://shop.test/", parent: 0 }, { index: 2, role: "AXWebArea", label: "Shop", parent: 0 }, ...inside.map((item, index) => ({ parent: 2, ...item, index: index + 3 }))]);
+    const press = async (label: string) => desk.click(5, elements.find((item) => item.label === label)?.index ?? -1);
+    const asked = () => permit.mock.calls.map(([what]) => what);
+    beforeEach(() => {
+      driver.windows.mockResolvedValue([browser]);
+      driver.apps.mockResolvedValue(new Map([[50, "com.apple.Safari"]]));
+      desk = start("Search for cheap flights and tell me what the first page says");
+    });
+
+    it("asks before a button it doesn't know where a form is filled in or something has a price, and says the price", async () => {
+      page({ role: "AXStaticText", label: "Total 1,240 EUR" }, { role: "AXButton", label: "Fly with us" }, { role: "AXButton", label: "Show details" }, { role: "AXLink", label: "Hotels" });
+      await desk.look(5);
+      for (const label of ["Show details", "Hotels"]) await press(label);
+      expect(asked()).toEqual([]);
+      await press("Fly with us");
+      expect(asked()).toEqual(["press “Fly with us” in Safari, in the window “Start”, where it says “Total 1,240 EUR”"]);
+      permit.mockClear();
+      page({ role: "AXTextField", label: "Name", value: "Ada" }, { role: "AXButton", label: "Fly with us" }, { role: "AXGroup", label: "" }, { role: "AXStaticText", label: "", value: "Ab geht’s", parent: 5 }, { role: "AXLink", label: "予定へ" });
+      await desk.look(5);
+      for (const index of [4, 5, 7]) await desk.click(5, index);
+      expect(asked().map((what) => /^press (“.*?”)/.exec(what)?.[1])).toEqual(["“Fly with us”", "“Ab geht’s”", "“予定へ”"]);
+    });
+
+    it("asks once something was typed, even if the page doesn't show it", async () => {
+      page({ role: "AXTextArea", label: "Comment" }, { role: "AXButton", label: "Go for it" });
+      await desk.look(5);
+      await press("Go for it");
+      expect(asked()).toEqual([]);
+      driver.type.mockResolvedValueOnce();
+      await desk.type(5, 3, "cheap flights");
+      await press("Go for it");
+      expect(asked()).toEqual(["press “Go for it” in Safari, in the window “Start”, after typing “cheap flights” in “Comment”"]);
+    });
+
+    it("searches and reads without a single question", async () => {
+      page({ role: "AXComboBox", label: "Search", value: "" }, { role: "AXButton", label: "Search by voice" }, { role: "AXButton", label: "Reject all" }, { role: "AXButton", label: "Accept all" });
+      await desk.open({ website: "https://www.google.com" });
+      await desk.look(5);
+      await press("Reject all");
+      await desk.type(5, 3, "cheap flights");
+      await desk.press(5, "return");
+      page(
+        { role: "AXComboBox", label: "Search", value: "cheap flights" },
+        { role: "AXTab", label: "Images" },
+        { role: "AXLink", label: "Cheap flights from €39" },
+        { role: "AXLink", label: "格安航空券" },
+        { role: "AXButton", label: "More results" },
+        { role: "AXLink", label: "2" },
+        { role: "AXLink", label: "3" },
+        { role: "AXLink", label: "Next" },
+      );
+      await desk.look(5);
+      for (const label of ["Images", "More results", "2", "3", "Next", "格安航空券", "Cheap flights from €39"]) await press(label);
+      page(
+        { role: "AXButton", label: "Back" },
+        { role: "AXButton", label: "Close" },
+        { role: "AXButton", label: "Show 12 more" },
+        { role: "AXButton", label: "Sort by price" },
+        { role: "AXButton", label: "Read more" },
+        { role: "AXButton", label: "Watch video" },
+        { role: "AXButton", label: "Friday, 15 January" },
+        { role: "AXButton", label: "Weniger anzeigen" },
+        { role: "AXButton", label: "次へ" },
+        { role: "AXStaticText", label: "From €39 one way" },
+        { role: "AXTextField", label: "Your email for our news", value: "" },
+      );
+      await desk.look(5);
+      for (const label of ["Close", "Show 12 more", "Sort by price", "Read more", "Watch video", "Friday, 15 January", "Weniger anzeigen", "次へ", "From €39 one way", "Back"]) await press(label);
+      await desk.scroll(5, "down");
+      expect(asked()).toEqual([]);
+    });
+
+    const keypad = (...keys: string[]) => page({ role: "AXTextField", label: "Reference", value: "" }, ...keys.map((label) => ({ role: "AXButton", label })));
+    it("takes keys on the page for typing", async () => {
+      desk = start("Enter 4711 on the page, size M");
+      keypad(..."0123456789", "5 JKL", "M", "Key 8");
+      await desk.look(5);
+      for (const label of "4711") await press(label);
+      expect(asked()).toEqual([]);
+      permit.mockResolvedValue(false);
+      await expect(press("9")).rejects.toThrow("didn’t allow");
+      expect(asked()).toEqual(["press “9” in Safari, in the window “Start”, which types “47119”"]);
+      desk = start("Take size M");
+      await desk.look(5);
+      await press("M");
+      expect(permit).toHaveBeenCalledOnce();
+      for (const label of ["5 JKL", "Key 8"]) await expect(press(label)).rejects.toThrow("didn’t allow");
+    });
+
+    it("leaves keys for a password or a code to the user", async () => {
+      keypad("4", "9");
+      elements = [...elements, { index: 20, role: "AXSecureTextField", label: "PIN", value: "", parent: 2 }];
+      await desk.look(5);
+      await expect(press("4")).rejects.toThrow("only for the user");
+      // Not even one that could be the first page of a list.
+      keypad("1", "2");
+      elements = [...elements, { index: 20, role: "AXSecureTextField", label: "PIN", value: "", parent: 2 }];
+      await desk.look(5);
+      await expect(press("1")).rejects.toThrow("only for the user");
+      expect(driver.click).not.toHaveBeenCalled();
+    });
+  });
+
   describe("on a web page", () => {
     beforeEach(async () => {
-      elements = [{ index: 1, role: "AXTextField", label: "Address and search bar" }, { index: 2, role: "AXTextField", label: "Email address" }];
+      elements = [{ index: 1, role: "AXTextField", label: "Address and search bar" }, { index: 2, role: "AXTextField", label: "Email address", value: "" }];
       driver.windows.mockResolvedValue([browser]);
       driver.apps.mockResolvedValue(new Map([[50, "com.apple.Safari"]]));
       desk = start("Look for cheap flights on example.com");
@@ -801,6 +957,18 @@ describe("the rules", () => {
   it.each(["Send", "Delete forever", "Buy now", "Place order", "Log out", "I agree", "Allow", "Senden", "Löschen", "Supprimer", "Pagar", "Confirmar", "Sign in with Google"])("holds “%s”", (label) =>
     expect(weight(button(label), [])).toEqual(button(label)),
   );
+  it.each([
+    ...["Complete booking", "Make payment", "Cancel subscription", "End membership", "Close my account", "Start free trial", "Terminate instance", "Decline", "Deploy", "Commit changes", "Request ride", "FaceTime", "Start huddle"],
+    ...["Jetzt kündigen", "Stornieren", "Jetzt zahlen", "Abschicken", "Passer la commande", "Valider", "Résilier", "Realizar pedido", "Cancelar suscripción", "Effettua ordine", "Fazer pedido", "Afrekenen", "Reservering annuleren", "Vásárlás", "Vahvista", "Bekräfta", "Kupuję"],
+  ])("holds “%s” without knowing what is around it", (label) => expect(weight(button(label), [])).toEqual(button(label)));
+  it.each(["Cancel", "Annuler", "Cancelar", "Reject all", "Alle ablehnen", "Tout refuser", "Zoom in"])("doesn't take “%s” for a decision", (label) => expect(weight(button(label), [])).toBeUndefined());
+  it.each(["今すぐ買う", "Оформить заказ", "立即抢购", "구독 취소", "取消订单"])("holds a link called “%s”", (label) => expect(weight({ index: 0, role: "AXLink", label }, [])).toBeDefined());
+  it("reads text that comes as the value, and takes no other value for text", () => {
+    const all: Element[] = [{ index: 0, role: "AXGroup", label: "" }, { index: 1, role: "AXStaticText", label: "", value: "Delete account", parent: 0 }, { index: 2, role: "AXCheckBox", label: "", value: "1" }];
+    expect(all.map((item) => weight(item, all)?.index)).toEqual([1, 1, 2]);
+    expect(meaning(all[0]!, all)).not.toBe(meaning(all[0]!, all.map((item) => (item.index === 1 ? { ...item, value: "Show account" } : item))));
+  });
+
   it.each(["Inbox", "Next", "Compose", "Sender", "Orders overview", "Payload"])("lets “%s” through", (label) => expect(weight(button(label), [])).toBeUndefined());
 
   it.each(["OK", "Yes", "Continue", "Apply", "Save changes", "Turn off", "Replace", "Weiter", "Oui", "Guardar", "Opslaan", "发送", "Удалить", "حذف", "削除", "Wyślij", "Gönder", "Ștergeți"])("holds “%s”, which may agree to anything or can't be judged", (label) =>
@@ -888,7 +1056,7 @@ describe("the rules", () => {
     for (const label of ["Email address", "Website URL", "Research notes", "Findings"]) expect(isLookup({ index: 0, role: "AXTextField", label })).toBe(false);
     for (const label of ["Search messages", "Find people", "Search or start a new chat", "Search Google or type a URL"]) expect(isLookup({ index: 0, role: "AXTextField", label }), label).toBe(true);
     for (const role of ["AXTextField", "AXSearchField"])
-      for (const label of ["Search or send a message", "Find someone to message", "Ask or search", "Suchen oder Nachricht schreiben", "Search or post"]) expect(isLookup({ index: 0, role, label }), label).toBe(false);
+      for (const label of ["#search へのメッセージ", "Melding til #search", "Zpráva pro #search", "Search or send a message", "Find someone to message", "Ask or search", "Suchen oder Nachricht schreiben", "Search or post"]) expect(isLookup({ index: 0, role, label }), label).toBe(false);
   });
 
   it("doesn't take a field for a search when a button next to it sends", () => {

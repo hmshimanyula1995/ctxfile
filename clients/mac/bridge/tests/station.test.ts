@@ -1,7 +1,13 @@
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { screen, stationKit } from "./support/station.js";
 
 const second = Buffer.alloc(48_000);
+/** A project agents may change. */
+const folder = realpathSync(mkdtempSync(join(tmpdir(), "ctxfile-edited-")));
+process.on("exit", () => rmSync(folder, { recursive: true, force: true }));
 
 describe("voice station", () => {
   let kit: ReturnType<typeof stationKit>;
@@ -241,6 +247,56 @@ describe("voice station", () => {
       expect(kit.voice.session.inform).toHaveBeenCalledExactlyOnceWith(orbit);
     });
 
+    it("is told again with the next when the voice said nothing about it", async () => {
+      await deliver();
+      await vi.advanceTimersByTimeAsync(12_500);
+      expect(kit.station.view().phase).toBe("listening");
+      await kit.harness.call("ask_agents", '{"agents":["claude"],"task":"Name it","access":"answer"}');
+      kit.runs[1]?.finish({ text: "Comet" });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(kit.voice.session.inform).toHaveBeenCalledExactlyOnceWith([...orbit, expect.objectContaining({ reply: "Comet" })]);
+    });
+
+    it("counts as heard once it was told to its end", async () => {
+      const heard = vi.spyOn(kit.harness, "toldOf");
+      await deliver();
+      kit.voice.events.responding(true);
+      kit.voice.events.audio(second);
+      kit.voice.events.responding(false);
+      expect(heard).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(heard).toHaveBeenCalledExactlyOnceWith(kit.harness.jobs.all[0]);
+    });
+
+    it("doesn't count as heard when the voice said nothing about it, and then something else", async () => {
+      const heard = vi.spyOn(kit.harness, "toldOf");
+      await deliver();
+      await vi.advanceTimersByTimeAsync(12_500);
+      kit.voice.events.responding(true);
+      kit.voice.events.audio(second);
+      kit.voice.events.responding(false);
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(heard).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["leaves for a private chat", () => kit.station.enter({ thread: "p", private: true })],
+      ["talks over it", () => kit.voice.events.hearing(true)],
+      ["hangs up", () => kit.station.handle("phone", { type: "stop" })],
+    ])("doesn't count as heard when the user %s in the middle of it", async (_how, leave) => {
+      const heard = vi.spyOn(kit.harness, "toldOf");
+      await deliver();
+      kit.voice.events.responding(true);
+      kit.voice.events.audio(second);
+      await vi.advanceTimersByTimeAsync(300);
+      leave();
+      const { events } = kit.voice;
+      events.hearing(false);
+      events.responding(false);
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(heard).not.toHaveBeenCalled();
+    });
+
     it("is told again when the connection drops in the middle of the sentence", async () => {
       await deliver();
       kit.voice.events.responding(true);
@@ -249,6 +305,19 @@ describe("voice station", () => {
       kit.voice.events.closed("offline");
       await back();
       expect(kit.voice.session.inform).toHaveBeenCalledExactlyOnceWith(orbit);
+    });
+
+    it("isn't sent again and again when each conversation ends over it", async () => {
+      await deliver();
+      for (let attempt = 0; attempt < 2; attempt++) {
+        kit.voice.events.closed("offline");
+        await vi.advanceTimersByTimeAsync(2_000);
+        kit.voice.events.ready();
+      }
+      expect(kit.voice.session.inform).toHaveBeenCalledExactlyOnceWith(orbit);
+      // The conversation goes on without it, and the user can still read it.
+      expect(kit.station.view()).toMatchObject({ phase: "listening", notice: expect.stringContaining("on the screen") });
+      expect(kit.station.view().jobs).toHaveLength(1);
     });
 
     it("is not told twice once it was heard", async () => {
@@ -286,11 +355,13 @@ describe("voice station", () => {
 
     it("includes an edit that ended because changes were turned off", async () => {
       begin();
-      kit.harness.settings = { ...kit.harness.settings, edits: true, root: process.cwd(), folders: [process.cwd()] };
+      kit.harness.settings = { ...kit.harness.settings, edits: true, root: folder, folders: [folder], access: { [folder]: "edit" } };
       await kit.harness.call("ask_agents", '{"agents":["claude"],"task":"Fix it","access":"edit"}');
       kit.harness.settings = { ...kit.harness.settings, edits: false };
       await vi.advanceTimersByTimeAsync(10);
       expect(kit.voice.session.inform).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ who: "Claude", outcome: "failed", reply: expect.stringContaining("no longer allowed") })]);
+      // It ended while the project's files were still being set aside.
+      expect(kit.runs).toHaveLength(0);
     });
   });
 
@@ -325,6 +396,35 @@ describe("voice station", () => {
     }
     expect(kit.voice.opened).toHaveLength(5);
     expect(kit.station.view()).toMatchObject({ phase: "idle", notice: expect.stringContaining("connection") });
+  });
+
+  it("gives up on a service that takes every conversation and drops it, but not on one that worked for a while", async () => {
+    begin();
+    for (let attempt = 0; attempt < 6; attempt++) {
+      kit.voice.events.closed("offline");
+      await vi.advanceTimersByTimeAsync(10_000);
+      kit.voice.events.ready();
+      await vi.advanceTimersByTimeAsync(31_000);
+    }
+    expect(kit.voice.opened).toHaveLength(7);
+    for (let attempt = 0; attempt < 6; attempt++) {
+      kit.voice.events.closed("offline");
+      await vi.advanceTimersByTimeAsync(10_000);
+      kit.voice.events.ready();
+    }
+    expect(kit.voice.opened).toHaveLength(11);
+    expect(kit.station.view()).toMatchObject({ phase: "idle", notice: expect.stringContaining("connection") });
+  });
+
+  it("pauses a silent paid session, however often it had to connect again", async () => {
+    begin();
+    for (let minute = 0; minute < 6; minute++) {
+      await vi.advanceTimersByTimeAsync(60_000);
+      kit.voice.events.closed("offline");
+      await vi.advanceTimersByTimeAsync(600);
+      if (kit.voice.opened.length === minute + 2) kit.voice.events.ready();
+    }
+    expect(kit.station.view()).toMatchObject({ phase: "idle", notice: expect.stringContaining("paused") });
   });
 
   it("does not retry a rejected key and ignores events from a session that is gone", async () => {
@@ -594,9 +694,9 @@ describe("voice station", () => {
     const order: string[] = [];
     kit.station.handle("phone", { type: "start" });
     kit.station.hear("phone", Buffer.from([1, 1]));
-    kit.harness.settings = { ...kit.harness.settings, edits: true, root: "/work/tideline" };
+    kit.harness.settings = { ...kit.harness.settings, access: { "/work/tideline": "read" }, root: "/work/tideline" };
     kit.station.configure(settings);
-    kit.voice.session.brief.mockImplementation(({ instructions }) => void order.push(/tideline[\s\S]*allowed when/.test(instructions) ? "news" : "old"));
+    kit.voice.session.brief.mockImplementation(({ instructions }) => void order.push(/tideline[\s\S]*may read them/.test(instructions) ? "news" : "old"));
     kit.voice.session.audio.mockImplementation(() => void order.push("audio"));
     kit.voice.events.ready();
     expect(order).toEqual(["news", "audio"]);

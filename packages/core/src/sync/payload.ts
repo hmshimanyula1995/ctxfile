@@ -119,6 +119,36 @@ export function syncPayloadKind(payload: Uint8Array): string | null {
   }
 }
 
+/** What nothing works without, since the first version. One record that lacks it must not stop all others. */
+const NEEDED = {
+  session: { strings: ["harness", "session_id", "summary"], numbers: ["ingested_at", "updated_at"] },
+  thread: { strings: ["title"], numbers: ["created_at", "last_active"] },
+  memory: { strings: ["memory_id", "category", "text"], numbers: ["created_at", "updated_at"] },
+} as const;
+
+/** What a record gets that lacks something else, or has the wrong kind of value there. */
+const USUAL: Record<keyof typeof NEEDED, Record<string, string | number | boolean | null | []>> = {
+  session: {
+    harness_version: null, door: "ingest_context", started_at: null, ended_at: null, key_decisions: [], files_touched: [], open_items: [], continues_from: null,
+    handoff: false, state: null, gotchas: [], artifacts: [], suggested_first_prompt: null, revision: 1, deleted: false,
+  },
+  thread: { status: "active", tags: [], deleted: false },
+  memory: { scope: "project", verbatim: false, origin: "inferred", date: null, project: null, status: "pending", sources: [], seen_count: 1, deleted: false },
+};
+
+/** A value like the usual one; where that is null, a text is as well. */
+const isLike = (value: unknown, usual: unknown): boolean =>
+  usual === null ? value === null || typeof value === "string" : Array.isArray(usual) ? Array.isArray(value) : typeof value === typeof usual;
+
+/** The latest time a date can hold. */
+const MAX_TIME = 8.64e15;
+
+const isTime = (value: unknown): boolean => typeof value === "number" && Math.abs(value) <= MAX_TIME;
+
+function hasNeeded(record: Record<string, unknown>, { strings, numbers }: { strings: readonly string[]; numbers: readonly string[] }): boolean {
+  return strings.every((name) => typeof record[name] === "string") && numbers.every((name) => isTime(record[name]));
+}
+
 export function parseSyncPayload(payload: Uint8Array): SyncPayload | null {
   try {
     const parsed: unknown = JSON.parse(textDecoder.decode(payload));
@@ -139,7 +169,15 @@ export function parseSyncPayload(payload: Uint8Array): SyncPayload | null {
         Number.isFinite(p.unfrozen_at);
       return ok ? { kind: "task_freeze", thread: p.thread as string, frozen_at: p.frozen_at as number, unfrozen_at: p.unfrozen_at as number } : null;
     }
-    return kind === "session" || kind === "thread" || kind === "memory" ? (parsed as SyncPayload) : null;
+    if (kind !== "session" && kind !== "thread" && kind !== "memory") return null;
+    const record = { ...parsed } as Record<string, unknown>;
+    // That a thread is private counts, whatever else is wrong with its record.
+    if (kind === "thread" && record.private === true) for (const name of NEEDED.thread.numbers) if (!isTime(record[name])) record[name] = 0;
+    for (const [name, usual] of Object.entries(USUAL[kind])) if (!isLike(record[name], usual)) record[name] = usual;
+    // Whose thread can't be told may be of a private one.
+    if (kind === "session") record.thread_title ??= null;
+    if (kind === "session" && !isLike(record.thread_title, null)) return null;
+    return hasNeeded(record, NEEDED[kind]) ? (record as unknown as SyncPayload) : null;
   } catch {
     return null;
   }

@@ -1,7 +1,7 @@
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createVault, fetchVaultMeta, unlockVault } from "ctxfile";
+import { createVault, fetchVaultMeta, joinVault, loadVaultConfig, recoverVault, saveVaultConfig, unlockVault } from "ctxfile";
 import { afterEach, describe, expect, it } from "vitest";
 import { loadRelayConfig, type RelayConfigOverrides } from "../src/config.js";
 import { createRelayContext, startRelay, type RelayContext, type RunningRelay } from "../src/http.js";
@@ -58,7 +58,7 @@ describe("a new vault on a relay", () => {
     const { config } = await create(invite);
     expect(await fetchVaultMeta(fetch, relay.publicUrl, config.token)).toMatchObject({ name: "mine" });
 
-    await expect(create(invite)).rejects.toThrow(refusal);
+    await expect(create(invite, { folder: "other" })).rejects.toThrow(refusal);
     expect(ctx.db.listVaults()).toHaveLength(1);
     expect(ctx.db.auditRows(config.vaultId).at(-1)).toMatchObject({ actor: "invite", action: "vault.create" });
   });
@@ -115,10 +115,64 @@ describe("a new vault on a relay", () => {
       expect((await fetch(`${relay.publicUrl}${route}`, { headers: { authorization: `Bearer ${invite}` } })).status).toBe(401);
     }
     const { config } = await create(invite);
-    await expect(create(config.token)).rejects.toThrow(refusal);
+    await expect(create(config.token, { folder: "other" })).rejects.toThrow(refusal);
     // Nothing in the database can be used as an invite.
     const stored = JSON.stringify(ctx.db.db.prepare("SELECT * FROM vault_invites").all());
     expect(stored).not.toContain(invite);
+  });
+});
+
+describe("the vault a computer already has", () => {
+  it("is not given up for another one, which would lose its only token", async () => {
+    await start({ registration: "open" });
+    const { config } = await create();
+    const file = path.join(dir, "vault.json");
+    const kept = readFileSync(file, "utf8");
+    await expect(create()).rejects.toThrow(/already has the vault "mine".*Move that file/);
+    const other = (await create(undefined, { folder: "other" })).config;
+    await expect(joinVault({ relayUrl: relay.publicUrl, token: other.token, passphrase: PASSPHRASE, configPath: file })).rejects.toThrow(/already has the vault/);
+    expect(readFileSync(file, "utf8")).toBe(kept);
+    // Refused before the relay was asked for a third one.
+    expect(ctx.db.listVaults()).toHaveLength(2);
+    await joinVault({ relayUrl: relay.publicUrl, token: config.token, passphrase: PASSPHRASE, configPath: file });
+    writeFileSync(file, "damaged");
+    await expect(create()).rejects.toThrow(/already has a vault/);
+    expect(readFileSync(file, "utf8")).toBe("damaged");
+  });
+
+  it("stays when it is set up while another one is joined or recovered, and that one's token isn't lost either", async () => {
+    await start({ registration: "open" });
+    const file = path.join(dir, "vault.json");
+    const { config: other } = await create(undefined, { folder: "other" });
+    const { config, recoveryCode } = await create(undefined, { folder: "mine" });
+    const relayUrl = relay.publicUrl;
+    // Another command is done while this one waits for the relay's last answer.
+    const meanwhile = (route: string): typeof fetch => async (input, init) => {
+      const answer = await fetch(input, init);
+      if (String(input).endsWith(route)) saveVaultConfig(other, file);
+      return answer;
+    };
+    const beside = `${file}.${config.vaultId}`;
+
+    const newPassphrase = "a-fresh-new-passphrase-7";
+    const recovered = await recoverVault({ relayUrl, token: config.token, recoveryCode, newPassphrase, configPath: file, fetchImpl: meanwhile("/rewrap") });
+    // The old code is no good any more, so the new one has to be told in any case.
+    expect(recovered).toMatchObject({ savedAt: beside, recoveryCode: expect.not.stringMatching(recoveryCode) });
+    expect([loadVaultConfig(file), loadVaultConfig(beside)]).toEqual([other, config]);
+
+    // Here it happens after this one looked for a vault, while it opens its own. The file from before is in the way too.
+    rmSync(file);
+    const opening: typeof fetch = async (input, init) => {
+      const meta = (await (await fetch(input, init)).json()) as { salt_b64: string };
+      const { salt_b64 } = meta;
+      const get = () => (saveVaultConfig(other, file), salt_b64);
+      return { ok: true, json: async () => Object.defineProperty(meta, "salt_b64", { get }) } as unknown as Response;
+    };
+    const joined = joinVault({ relayUrl, token: config.token, passphrase: newPassphrase, configPath: file, fetchImpl: opening });
+    await expect(joined).rejects.toThrow(/another vault was set up on this computer in the meantime/);
+    const places = readdirSync(dir).filter((name) => name.startsWith("vault.json"));
+    expect(places).toHaveLength(3);
+    expect(places.map((name) => loadVaultConfig(path.join(dir, name))?.token).sort()).toEqual([other.token, config.token, config.token].sort());
   });
 });
 
@@ -150,7 +204,7 @@ describe("a connection that breaks while a vault is made for an invite", () => {
     expect(vault!.id).toBe(config.vaultId);
     expect(Buffer.from(ctx.keyring.unwrap(vault!.wrapped_data_key_b64!))).toEqual(Buffer.from(await unlockVault(config, PASSPHRASE)));
     expect(readdirSync(dir).filter((file) => file.startsWith("vault.json"))).toEqual(["vault.json"]);
-    await expect(create(invite)).rejects.toThrow(refusal);
+    await expect(create(invite, { folder: "other" })).rejects.toThrow(refusal);
   });
 
   /** Asks for a vault as a client does, with a word that only this client knows. */

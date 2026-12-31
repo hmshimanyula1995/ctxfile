@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { deriveBlobId, encryptBlob, type SessionSyncPayload, type SyncPayload, type ThreadSyncPayload } from "ctxfile";
 import { z } from "zod";
 import type { KeyProvider } from "./keyring.js";
-import { signRedemption, type FederationGrantDoc, type OrgIdentity } from "./org.js";
+import { signRedemption, verifyGrantSig, type FederationGrantDoc, type OrgIdentity } from "./org.js";
 import type { RelayDb } from "./store.js";
 import {
   inThread,
@@ -111,16 +111,47 @@ function readRecord(raw: unknown, thread: string): ThreadRecord | null {
   return inThread(record.kind === "thread" ? record.title : record.thread_title, thread) ? record : null;
 }
 
-const grantDoc = z.object({
-  doc: z.object({ gid: z.string(), issuer_org: z.string(), issuer_url: z.string(), vault_id: z.string(), thread_title: z.string() }),
+const signedGrant = z.object({
+  doc: z.looseObject({
+    gid: z.string(),
+    issuer_org: z.string(),
+    issuer_url: z.string(),
+    audience_org: z.string(),
+    vault_id: z.string(),
+    thread_title: z.string(),
+    permission: z.enum(["read", "read+ingest"]),
+    exp: z.number(),
+  }),
+  sig: z.string(),
 });
 
-function readGrant(grantB64: string): Pick<FederationGrantDoc, "gid" | "issuer_org" | "issuer_url" | "vault_id" | "thread_title"> {
+/** Only the hub that signed a grant can say for sure that it holds. One whose key is known here is checked before it is asked. */
+function readGrant(db: RelayDb, grantB64: string): FederationGrantDoc {
+  let grant: z.infer<typeof signedGrant>;
   try {
-    return grantDoc.parse(JSON.parse(Buffer.from(grantB64, "base64url").toString("utf8"))).doc;
+    grant = signedGrant.parse(JSON.parse(Buffer.from(grantB64, "base64url").toString("utf8")));
   } catch {
     throw new Error("not a valid federation grant blob");
   }
+  const { doc, sig } = grant;
+  const key = db.trustedOrgKey(doc.issuer_org);
+  if (key !== null && !verifyGrantSig(key, doc, sig)) throw new Error(`this grant was not signed by org "${doc.issuer_org}", whose key this hub trusts`);
+  return doc;
+}
+
+/** A thread with long transcripts is a few of these; a partner's hub must not fill this one's memory. */
+const MAX_ANSWER_BYTES = 64 * 1024 * 1024;
+const LONGEST_ANSWER_MS = 120_000;
+
+async function readLimited(response: Response): Promise<string> {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of (response.body ?? []) as AsyncIterable<Uint8Array>) {
+    size += chunk.length;
+    if (size > MAX_ANSWER_BYTES) throw new Error(`the issuer hub's answer is larger than ${MAX_ANSWER_BYTES / 1024 / 1024} MB`);
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString("utf8");
 }
 
 // ---- the ids of imported sessions -------------------------------------------------
@@ -247,7 +278,7 @@ async function importSession(open: OpenVault, session: SessionSyncPayload, partn
 
 export async function redeemFederatedGrant(options: RedeemOptions): Promise<RedeemResult> {
   const fetchImpl = options.fetchImpl ?? fetch;
-  const doc = readGrant(options.grantB64);
+  const doc = readGrant(options.db, options.grantB64);
   const issuerUrl = doc.issuer_url.replace(/\/+$/, "");
   const response = await fetchImpl(`${issuerUrl}/v1/federation/redeem`, {
     method: "POST",
@@ -255,14 +286,18 @@ export async function redeemFederatedGrant(options: RedeemOptions): Promise<Rede
     body: JSON.stringify({
       grant_b64: options.grantB64,
       requester_org: options.org.orgId,
-      redemption_sig_b64: signRedemption(options.org, doc.gid),
+      redemption_sig_b64: signRedemption(options.org, options.grantB64),
     }),
+    // The signature is for this address and no other.
+    redirect: "error",
+    signal: AbortSignal.timeout(LONGEST_ANSWER_MS),
   });
+  const body = await readLimited(response);
   if (!response.ok) {
-    const body = await response.text().catch(() => "");
-    throw new Error(`issuer hub refused the redemption: ${response.status} ${body.slice(0, 200)}`);
+    const older = body.includes("redemption signature invalid") ? "; if ctxfile-relay is older there than here, it has to be updated first" : "";
+    throw new Error(`issuer hub refused the redemption: ${response.status} ${body.slice(0, 200)}${older}`);
   }
-  const { payloads } = (await response.json()) as { payloads?: unknown };
+  const { payloads } = JSON.parse(body) as { payloads?: unknown };
   if (!Array.isArray(payloads)) throw new Error("the issuer hub's answer holds no records");
 
   const vault = options.db.getVault(options.targetVaultId);
@@ -272,20 +307,25 @@ export async function redeemFederatedGrant(options: RedeemOptions): Promise<Rede
 
   const thread = storedThreadTitle(doc.thread_title);
   const partner = partnerOf(open, issuerUrl, doc, thread);
+  // The thread first: a session without one could be made private on a device, and nobody else would hear of it.
+  const records = (payloads as unknown[]).map((raw) => readRecord(raw, thread)).sort((a, b) => Number(b?.kind === "thread") - Number(a?.kind === "thread"));
   let imported = 0;
   let skipped = 0;
-  for (const raw of payloads as unknown[]) {
-    const record = readRecord(raw, thread);
-    if (!record) skipped += 1;
-    else if (record.kind === "thread" ? await importThread(open, record, partner.source) : await importSession(open, record, partner)) imported += 1;
+  try {
+    for (const record of records) {
+      if (!record) skipped += 1;
+      else if (record.kind === "thread" ? await importThread(open, record, partner.source) : await importSession(open, record, partner)) imported += 1;
+    }
+  } finally {
+    // Also when the vault was full in the middle of it.
+    options.db.audit({
+      vaultId: vault.id,
+      actor: `org:${doc.issuer_org}`,
+      action: "federation.import",
+      detail: { gid: doc.gid, thread, imported, skipped },
+      orgId: options.org.orgId,
+    });
   }
-  options.db.audit({
-    vaultId: vault.id,
-    actor: `org:${doc.issuer_org}`,
-    action: "federation.import",
-    detail: { gid: doc.gid, thread, imported, skipped },
-    orgId: options.org.orgId,
-  });
   return { thread, imported, skipped };
 }
 

@@ -90,6 +90,9 @@ const shared: Record<string, string[]> = {
 };
 const lower = (ids: Record<string, string[]>) => Object.keys(ids).map((id) => id.toLowerCase());
 const [ownIDs, sharedIDs, pageIDs] = [lower(own), lower(shared), lower(pages)];
+/** Of these, the ones for talking to people. */
+const chats = new Set(["com.apple.MobileSMS", "com.microsoft.teams2", "com.tinyspeck.slackmacgap", "us.zoom.xos", "com.hnc.Discord", "net.whatsapp.WhatsApp", "ru.keepcoder.Telegram", "org.whispersystems.signal-desktop"].map((id) => id.toLowerCase()));
+export const isChat = (bundle: string) => chats.has(bundle.toLowerCase());
 /** Finder opens folders, and anything in them once the user agrees to that. */
 const names = new Set([...Object.values(own), ...Object.values(shared), ...Object.values(pages), ["Finder"]].flat().map((name) => name.toLowerCase()));
 

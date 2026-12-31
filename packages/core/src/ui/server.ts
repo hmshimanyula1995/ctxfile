@@ -27,7 +27,7 @@ import { configView } from "./config-view.js";
 import { openEventStream, readJsonBody, sendJson } from "./http.js";
 import { handleLocalApi, localState, type LocalApiDeps } from "./local-api.js";
 import { memoryMap } from "./memory-map.js";
-import { hostAllowed, tokenMatches } from "./security.js";
+import { hostAllowed, mayBeSomebodyElse, tokenMatches, type OneTimeLink } from "./security.js";
 import { isWaitingOnYou, taskView, type TaskView } from "./task-view.js";
 
 export const DEFAULT_UI_PORT = 4747;
@@ -53,6 +53,8 @@ const CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self
 export interface UiServerDeps extends LocalApiDeps {
   service: SnapshotService;
   token: string;
+  /** Opens the dashboard once without the token in the address. */
+  link?: OneTimeLink;
   staticDir?: string;
   /** Imported memory; null/absent when the store is off. */
   memory?: MemoryStore | null;
@@ -175,6 +177,13 @@ export function createUiServer(deps: UiServerDeps): Server {
         return;
       }
       await handleApi(req, res, url);
+      return;
+    }
+
+    if (deps.link && url.pathname.startsWith("/open/")) {
+      const isOpen = !mayBeSomebodyElse(req.socket.remotePort ?? 0, port) && deps.link.use(url.pathname.slice("/open/".length));
+      res.writeHead(isOpen ? 302 : 403, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store", ...(isOpen ? { Location: `/#token=${deps.token}` } : {}) });
+      res.end(isOpen ? "" : "This link opens the dashboard only once. Use the address that ctxfile ui shows in your terminal.");
       return;
     }
 

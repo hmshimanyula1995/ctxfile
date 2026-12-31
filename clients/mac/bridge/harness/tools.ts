@@ -305,7 +305,7 @@ export const tools: Tool[] = [
         .map((job) => ({ job: job.id, agents: job.agents, task: job.task.slice(0, 200), state: job.state })),
       preferences: harness.preferences,
       project: harness.project ?? "none chosen",
-      edits: harness.settings.edits ? "allowed" : "off",
+      files: { none: "agents see none", read: "agents may read them", edit: "agents may read them, and change them when the user asks" }[harness.files ?? "none"],
       using_the_computer: harness.settings.control ? "allowed" : "off",
     };
   }),

@@ -3,8 +3,9 @@ import os from "node:os";
 import type { ResolvedConfig } from "../config.js";
 import { tokenizeTitle } from "../connectors/vault-frontmatter.js";
 import type { Connector, SnapshotHints, Summarizer } from "../connectors/types.js";
-import { mergeIngestedSessions } from "../ingest.js";
+import { chatsOfUnnamedSaves, mergeIngestedSessions } from "../ingest.js";
 import { permissionsPath, settingsAllowed } from "../permissions.js";
+import { privateBelow, privateIn, together, type Saved } from "../private-chats.js";
 import type { SnapshotCache } from "../storage/cache.js";
 import type { IngestStore } from "../storage/ingest-store.js";
 import { UserError } from "../user-error.js";
@@ -71,13 +72,13 @@ export function createSnapshotService(
     // So what the user just allowed shows at once.
     allowed: settingsAllowed(config, deps.homedir),
     // And what they just made private no longer does.
-    private: privateSessionIds(),
+    private: privateChats(),
   });
 
   /** Null when that can't be told. Then a snapshot is made without any chats, and none that has some is used again. */
-  function privateSessionIds(): string[] | null {
+  function privateChats(): Saved | null {
     try {
-      return ingest?.privateSessionIds(config.root) ?? [];
+      return ingest ? together(privateIn(ingest, config.root), privateBelow(config, deps.homedir)) : { ids: [], unnamed: [] };
     } catch (error) {
       console.error("ctxfile: can't tell which threads are private, so all chats are left out:", error);
       return null;
@@ -135,9 +136,9 @@ export function createSnapshotService(
   function withIngested(ctx: ContextObject): ContextObject {
     if (!ingest) return ctx;
     // A private thread is in no snapshot, however its chats are read.
-    const isPrivate = privateSessionIds();
-    if (isPrivate === null) return { ...ctx, sessions: undefined };
-    const hidden = new Set(isPrivate);
+    const known = privateChats();
+    if (known === null) return { ...ctx, sessions: undefined };
+    const hidden = new Set([...known.ids, ...chatsOfUnnamedSaves(ctx.sessions ?? [], known.unnamed)]);
     const chats = ctx.sessions?.filter(({ sessionId }) => !hidden.has(sessionId));
     try {
       return { ...ctx, sessions: mergeIngestedSessions(chats, ingest.listPublic(config.root)) };

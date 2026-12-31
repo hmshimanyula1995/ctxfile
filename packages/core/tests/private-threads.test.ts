@@ -1,14 +1,19 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../src/config.js";
+import { createSnapshotService } from "../src/engine/service.js";
+import { chatsOfUnnamedSaves, ingestInputSchema } from "../src/ingest.js";
 import { allowSettings, setSessionSources, settingsRequest } from "../src/permissions.js";
+import { privateAt } from "../src/private-chats.js";
 import { createRuntime, type Runtime } from "../src/runtime.js";
 import { createServerForRuntime } from "../src/server.js";
+import { IngestStore } from "../src/storage/ingest-store.js";
 import { closeRuntime } from "./support/runtime.js";
 
 const PRIVATE = "Surprise party";
@@ -88,6 +93,109 @@ describe("a private thread", () => {
     const [chat] = (await runtime.service.getContext("full")).sessions!.filter(({ source }) => source === "aider");
     await call("save_session", { thread: PRIVATE, session_id: chat!.sessionId, harness: "aider", summary: "The plan." });
     expect((await call("get_context")).text).not.toContain("velvet plan");
+  });
+
+  it("keeps back the chats it can be from when a save doesn't say which one it is", async () => {
+    const now = Date.now();
+    const at = (minutes: number) => new Date(now + minutes * 60_000).toISOString();
+    const chat = (sessionId: string, from: number, to: number, source = "claude-code") => ({ source, sessionId, startedAt: at(from), lastActiveAt: at(to), turnCount: 1, digest: `chat ${sessionId}` });
+    const chats = [chat("yesterday", -1500, -1400), chat("this-one", -20, 1), chat("since-then", 5, 6), chat("elsewhere", -20, 1, "codex")];
+    runtime.service = createSnapshotService(config, {
+      cache: runtime.cache, summarizer: null, ingest: store(), homedir: home,
+      connectors: [{ name: "chats", isEnabled: () => true, snapshot: () => Promise.resolve({ sessions: chats }) }],
+    });
+    const { call } = await connect("stdio");
+    expect((await call("get_context")).text).toContain("chat this-one"); // now in the cache as well
+    const saved = await call("save_session", { thread: PRIVATE, harness: "claude-code", summary: "Not for others." });
+    expect(saved.text).toContain("can't tell which chat it is from. It keeps back every Claude Code chat");
+    const { text } = await call("get_context");
+    expect(text).not.toContain("chat this-one");
+    for (const other of ["yesterday", "since-then", "elsewhere"]) expect(text).toContain(`chat ${other}`);
+    // Removing what was saved doesn't open the chat.
+    const removed = store().list(root).find((session) => session.summary === "Not for others.")!;
+    expect(store().remove(root, removed.id, now + 60 * 60_000)).toBe(true);
+    const after = (await call("get_context")).text;
+    expect(after).not.toContain("chat this-one");
+    expect(after).toContain("chat since-then");
+    // One that says so concerns no other chat, and needs no word about it.
+    expect((await call("save_session", { thread: PRIVATE, harness: "codex", session_id: "x", summary: "Me neither." })).text).not.toContain("Tell the user");
+    expect((await call("save_session", { thread: PRIVATE, harness: "cursor", summary: "Nor me." })).text).toContain("every Cursor chat about this project from now on");
+    expect((await call("ingest_context", { ctxfile_ingest_schema: "2", source: { harness: "custom:new-tool" }, session: { thread: PRIVATE, summary: "Me too." } })).text).toContain("can still show up");
+    expect((await call("save_session", { thread: "Work", harness: "claude-code", summary: "For everyone." })).text).not.toContain("Tell the user");
+  });
+
+  it("remembers when each chat was saved that got the very same words", () => {
+    const input = ingestInputSchema.parse({ ctxfile_ingest_schema: "2", source: { harness: "codex" }, session: { summary: "Fixed the build.", thread: PRIVATE } });
+    const other = ingestInputSchema.parse({ ctxfile_ingest_schema: "2", source: { harness: "codex" }, session: { session_id: "named", summary: "Fixed it.", thread: PRIVATE } });
+    const times = [1_000, 2_000, 3_000];
+    const { id } = times.map((at) => store().ingest(root, input, at)).at(-1)!;
+    const named = store().ingest(root, other, 5_000).id;
+    const saved = () => store().unnamedPrivateSaves(root).flatMap(({ harness, at }) => (harness === "codex" ? [at] : []));
+    expect(saved()).toEqual(times);
+    expect(store().remove(root, id, 9_000)).toBe(true);
+    expect(saved()).toEqual(times);
+    // The same words again, for everyone this time. They get the old record, and the private chats stay what they are.
+    const again = store().ingest(root, ingestInputSchema.parse({ ...input, session: { ...input.session, thread: "Work" } }), 9_500);
+    expect(again.id).toBe(id);
+    expect(saved()).toEqual(times);
+    // As when the vault has another session under the same id: then no mark of the deletion is left.
+    const db = new Database(path.join(config.cacheDir, "ingest.db"));
+    db.prepare("UPDATE ingest_sessions SET other_at = 1, deleted = 0 WHERE id IN (?, ?)").run(id, named);
+    for (const one of [id, named]) expect(store().remove(root, one, 10_000)).toBe(true);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM ingest_sessions WHERE id IN (?, ?)").get(id, named)).toEqual({ n: 0 });
+    db.close();
+    expect(saved()).toEqual(times);
+    expect(store().privateSessionIds(root)).toContain("named");
+    mark(false);
+    expect(saved()).toEqual([]);
+  });
+
+  it("isn't looked for in a file of another program that has the same name", () => {
+    const folder = path.join(home, "theirs");
+    mkdirSync(folder);
+    const file = path.join(folder, "ingest.db");
+    const db = new Database(file);
+    db.exec("CREATE TABLE ingest_sessions (root TEXT, session_id TEXT)");
+    db.close();
+    const before = readFileSync(file, "latin1");
+    expect(privateAt(folder, root)).toEqual({ ids: [], unnamed: [] });
+    expect(readFileSync(file, "latin1")).toBe(before);
+    // One that is damaged is something else: it can hold private threads.
+    writeFileSync(file, "no database any more");
+    expect(() => privateAt(folder, root)).toThrow();
+    expect(readFileSync(file, "utf8")).toBe("no database any more");
+  });
+
+  it("finds the times that an earlier version kept with the old words", () => {
+    const file = path.join(home, "older.db");
+    const input = ingestInputSchema.parse({ ctxfile_ingest_schema: "2", source: { harness: "codex" }, session: { summary: "Fixed the build.", thread: PRIVATE } });
+    const times = [1_000, 2_000, 3_000];
+    const before = new IngestStore(file);
+    const ids = times.map((at) => before.ingest(root, input, at));
+    before.setThreadPrivate(root, ids[0]!.threadId!, true);
+    before.close();
+    const db = new Database(file);
+    db.exec("DROP TABLE unnamed_saves; DROP TABLE removed_saves");
+    db.close();
+    const now = new IngestStore(file);
+    const saved = () => now.unnamedPrivateSaves(root).map(({ at }) => at);
+    expect(saved()).toEqual(times);
+    expect(now.remove(root, ids[0]!.id)).toBe(true);
+    expect(saved()).toEqual(times);
+    now.close();
+  });
+
+  it("counts the last chat before a save when none was going on, and any that doesn't say when it began", () => {
+    const chat = (sessionId: string, startedAt: string | null, lastActiveAt: string | null) => ({ source: "cursor", sessionId, startedAt, lastActiveAt, turnCount: 1, digest: "" });
+    const found = (chats: ReturnType<typeof chat>[]) => [...chatsOfUnnamedSaves(chats, [{ harness: "cursor", at: Date.parse("2026-01-02T12:00:00Z") }])];
+    expect(found([chat("old", "2026-01-01T08:00:00Z", "2026-01-01T09:00:00Z"), chat("last", "2026-01-02T08:00:00Z", "2026-01-02T09:00:00Z")])).toEqual(["last"]);
+    expect(found([chat("unknown", null, "2026-01-05T09:00:00Z"), chat("later", "2026-01-03T08:00:00Z", null)])).toEqual(["unknown"]);
+    expect(found([])).toEqual([]);
+    // A new one that could have been going on doesn't bring the last one back.
+    const last = chat("last", null, "2026-01-02T11:00:00Z");
+    expect(found([last])).toEqual(["last"]);
+    expect(found([last, chat("new", null, "2026-01-02T13:00:00Z")]).sort()).toEqual(["last", "new"]);
+    expect(found([last, chat("sure", "2026-01-02T11:30:00Z", "2026-01-02T13:00:00Z")])).toEqual(["sure"]);
   });
 
   it("leaves out every chat when ctxfile can't tell which are private", async () => {

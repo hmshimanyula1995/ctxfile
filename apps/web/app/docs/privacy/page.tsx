@@ -22,7 +22,7 @@ export default function Privacy() {
     >
       <h2>Mac conversations</h2>
       <p>The Mac app checks installed clients for status, and asks them for what is left of your plan if you choose Refresh or turn that on. A client may contact its provider. Set up downloads a provider’s installer only when you click it, and you sign in with the provider: ctxfile never receives the password or keeps the sign-in. Direct and Lead use your selected clients or enabled APIs. A team request can share your prompt, project brief, recent messages, pinned decisions and selected sources with the lead and assistants. They can also receive one another’s replies. Review the recipients and context before sending.</p>
-      <p>Agents see your project’s files only if you allow it for that project. What an agent reads goes to its provider. Before an agent may change files, ctxfile copies the project’s files as they are to <code>~/.ctxfile/undo</code> on your Mac, in a folder only you can read. Files that Git ignores and files that usually hold secrets, such as <code>.env</code>, are left out. A key inside another file is copied with it. Afterwards ctxfile keeps only the files that changed, for about a week, so you can undo.</p>
+      <p>Agents see your project’s files only if you allow it for that project, also when you ask by voice. What an agent reads goes to its provider. A rule you stated in a <Link href="/docs/threads">private thread</Link> and then approved reaches the agents you type to on this Mac. The voice service, and agents you ask by voice, don’t get it. Before an agent may change files, ctxfile copies the project’s files as they are to <code>~/.ctxfile/undo</code> on your Mac, in a folder only you can read. Files that Git ignores and files that usually hold secrets, such as <code>.env</code>, are left out. A key inside another file is copied with it. Afterwards ctxfile keeps only the files that changed, for about a week, so you can undo.</p>
       <p>Threads start in session-only mode. Encrypted local history is optional. API keys use Keychain. Saving answers to a shared MCP thread creates a separate project record. Clearing workspace history won’t delete that record, a synchronized copy or any provider-held data.</p>
       <p><Link href="/docs/mac#desktop">Continue in</Link> sends a reviewed handoff to a saved provider session. While its workspace thread is open, ctxfile reads that session for new text. The provider copy can remain on disk even in session-only mode. Disconnecting stops future imports and leaves past messages in place.</p>
       <p>Web chats are isolated browser sessions. Opening a website or Mac app sends no thread. Opening an existing web chat in your browser uses its conversation URL. Uploads inside web chats go directly to that service. Check each provider’s retention settings.</p>
@@ -77,8 +77,9 @@ export default function Privacy() {
       <h2>Redaction</h2>
       <p>
         Everything ingested (files, Notion pages, session transcripts) passes redaction before it enters a
-        snapshot. Secret-looking content (AWS keys, GitHub/Notion/Slack tokens, private keys, JWTs, quoted{" "}
-        <code>password=</code>/<code>api_key=</code> assignments) is replaced, and each redaction is counted in
+        snapshot. Secret-looking content (keys and tokens of AWS, GitHub, GitLab, Google, Notion, npm, Slack and
+        Stripe, private keys, JWTs, passwords in addresses, and quoted values of names that end like{" "}
+        <code>password</code>, <code>token</code> or <code>api_key</code>, also in JSON) is replaced, and each redaction is counted in
         the snapshot metadata so you can see it happened.
       </p>
       <p>
@@ -88,6 +89,11 @@ export default function Privacy() {
 
       <h2>What gets written</h2>
       <p>Snapshot connectors read project sources. ctxfile keeps its cache, sessions, tasks and other saved records in local storage. Explicit commands such as export, init, hooks install and connect can write files or client settings. Review generated files before sharing them.</p>
+      <p>
+        <code>~/.ctxfile</code> and the databases in it are open to your user only. Of each project, the newest 20
+        snapshots are kept. They are deleted when you remove a session, make a thread private or turn off a tool&apos;s
+        chats.
+      </p>
       <p>The Mac workspace can propose a coding handoff or a draft pull request. Review the repository, branch and requested action. Authorizing a coding client can let it edit files. Creating a draft sends data to GitHub.</p>
       <p>
         <Link href="/docs/tasks">Cross-agent tasks</Link> do not change this. ctxfile stores tasks in its own

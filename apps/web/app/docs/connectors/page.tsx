@@ -22,7 +22,10 @@ export default function Connectors() {
     >
       <h2>file</h2>
       <p>
-        Walks the project from your configured root, <code>.gitignore</code>-aware, honoring your{" "}
+        Walks the project from your configured root and leaves out what Git ignores: by every{" "}
+        <code>.gitignore</code> in it, <code>.git/info/exclude</code> and your own global ignore file. For a folder
+        inside a larger repository, the <code>.gitignore</code> files above it count too, unless they leave out the
+        whole folder you opened. It honors your{" "}
         <code>include</code>/<code>exclude</code> patterns. Denied paths (<code>.env*</code>, key files,
         credential files) are never read at all. Files are selected by rank (plan docs → README → manifests →
         entry points → recently modified), capped per file at <code>maxFileTokens</code> with head+tail
@@ -34,7 +37,9 @@ export default function Connectors() {
       <p>
         Reads repository state: current branch, staged / modified / untracked files, ahead/behind counts against
         the upstream, recent commits, and a diff summary. Read-only. It never touches your working tree, index,
-        or history.
+        or history. If <code>.git</code> leads to a repository elsewhere, that has to name this folder too, as it does
+        for worktrees and submodules. For one you keep elsewhere yourself, set <code>core.worktree</code> in it to this
+        folder.
       </p>
 
       <h2>notion: opt-in</h2>

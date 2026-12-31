@@ -72,12 +72,13 @@ function parseConnectFlags(argv: string[]): ConnectFlags {
 }
 
 export function connectContext(root: string | undefined): ConnectContext {
+  const home = os.homedir();
   return {
     root: path.resolve(root ?? process.cwd()),
-    home: os.homedir(),
+    home,
     platform: process.platform,
     appData: process.env.APPDATA ?? null,
-    launch: resolveLaunch(process.argv[1] ?? "ctxfile", process.execPath, process.platform),
+    launch: resolveLaunch(process.argv[1] ?? "ctxfile", process.execPath, process.platform, home),
   };
 }
 

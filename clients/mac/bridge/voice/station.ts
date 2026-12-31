@@ -53,6 +53,8 @@ const notices: Record<VoiceFailure, string> = {
 };
 const BYTES_PER_MS = 48;
 const RETRIES = 4;
+/** A conversation that lasted this long worked. One that ends sooner counts as another failed try. */
+const STEADY = 30_000;
 /** What someone says before the voice service is ready still counts, up to this much of it. */
 const EARLY = 12_000 * BYTES_PER_MS;
 /** Silence that ends what was said, for every service. */
@@ -98,7 +100,9 @@ export class Station {
   private lineCount = 0;
   private news: News[] = [];
   /** News the voice was given and the user has not heard to the end yet. */
-  private telling: { news: News[]; heard: boolean } = { news: [], heard: false };
+  private telling: { news: News[]; heard: boolean; isCut?: boolean } = { news: [], heard: false };
+  /** The job that each piece of news is about. */
+  private readonly about = new WeakMap<News, Job>();
   private responding = false;
   private hearing = false;
   /** A reply was requested and has not started. Nothing else may be sent until it does. */
@@ -120,6 +124,10 @@ export class Station {
   private playedBy = 0;
   private resume?: string;
   private retries = 0;
+  /** When the running conversation could begin. */
+  private readyAt?: number;
+  /** News that a conversation broke off with. */
+  private readonly broken = new WeakSet<News>();
   private lastActive = Date.now();
   private openedAt = 0;
   private timers: Partial<Record<"broadcast" | "advance" | "expect" | "retry" | "idle", NodeJS.Timeout>> = {};
@@ -133,7 +141,7 @@ export class Station {
   ) {}
 
   /** Connects a harness to the station that will present it. */
-  static events(station: () => Station, finished: (job: Job) => void = () => undefined): HarnessEvents {
+  static events(station: () => Station, over?: (job: Job) => void): HarnessEvents {
     return {
       changed: () => station().changed(),
       show: (screen) => station().show(screen),
@@ -142,10 +150,8 @@ export class Station {
       setUp: (on) => station().setUp(on),
       asked: (request) => station().askedFor(request),
       listen: (on) => station().listen(on),
-      finished: (job) => {
-        station().finished(job);
-        finished(job);
-      },
+      finished: (job) => station().finished(job),
+      over,
     };
   }
 
@@ -214,6 +220,7 @@ export class Station {
     this.told();
     this.lines = [];
     if (this.session) {
+      this.lastActive = Date.now();
       this.silence();
       this.connect();
     }
@@ -470,6 +477,7 @@ export class Station {
       };
     };
     this.phase = "connecting";
+    this.readyAt = undefined;
     this.responding = this.hearing = this.answered = this.awaiting = false;
     this.putting = undefined;
     this.calls = 0;
@@ -490,8 +498,7 @@ export class Station {
         },
         {
           ready: live(() => {
-            this.retries = 0;
-            this.lastActive = Date.now();
+            this.readyAt = Date.now();
             this.watchIdle();
             const { early, drafts, harness } = this;
             const { request } = harness;
@@ -605,6 +612,7 @@ export class Station {
   private cut(reply = false) {
     const { putting } = this;
     if (putting && (putting.begun || (reply && !this.quoted)) && !this.wasHeard()) putting.cut = true;
+    if (!this.wasHeard()) this.telling.isCut = true;
     this.playedBy = 0;
   }
   /** The next reply is about this request, or about something else. */
@@ -624,17 +632,25 @@ export class Station {
     if (putting && request?.id === putting.id && ++this.missed < ASKS) this.line(request);
   }
 
-  private told() {
+  /** "whole": nothing cut it off. */
+  private told(whole = false) {
+    const { news, isCut } = this.telling;
     this.telling = { news: [], heard: false };
+    for (const job of whole && !isCut ? news.map((item) => this.about.get(item)) : []) if (job) this.harness.toldOf(job);
   }
   private tellAgain() {
     this.news = [...this.telling.news, ...this.news].slice(-10);
-    this.told();
+    this.telling = { news: [], heard: false };
   }
 
   /** "resumed": it was asked to continue an earlier conversation. */
   private dropped(reason: VoiceFailure = "offline", resumed = false) {
-    // Even half a sentence of it is worth nothing to the user.
+    if (this.readyAt && Date.now() - this.readyAt >= STEADY) this.retries = 0;
+    // Even half a sentence of it is worth nothing to the user. What breaks a conversation twice may be what breaks it.
+    const { news } = this.telling;
+    this.telling.news = news.filter((item) => !this.broken.has(item));
+    const isLost = this.telling.news.length < news.length;
+    for (const item of news) this.broken.add(item);
     this.tellAgain();
     this.hangUp(reason);
     this.silence();
@@ -646,6 +662,7 @@ export class Station {
       this.notice = notices[reason];
       return this.sleep();
     }
+    if (isLost) this.notice = "The voice couldn’t tell you about a result. It’s on the screen.";
     this.phase = "connecting";
     this.timers.retry = setTimeout(() => this.floor && this.connect(), 500 * 2 ** this.retries++);
     this.changed();
@@ -725,13 +742,15 @@ export class Station {
     if (job.state === "working") return;
     // The person who stopped it already knows. A private chat that is no longer open keeps its own result.
     if (job.state !== "stopped" && visible(job.place, this.harness.context.place)) {
-      this.news.push({
+      const item: News = {
         who: job.agents.map((agent) => agentNames[agent]).join(" and "),
         outcome: job.state,
         task: job.task.slice(0, 300),
         reply: outcome(job).slice(0, 4000),
         ...(job.discussion ? { discussion: statusOf(job, job.discussion) || undefined } : {}),
-      });
+      };
+      this.about.set(item, job);
+      this.news.push(item);
       this.news = this.news.slice(-10);
       this.announce();
     }
@@ -751,6 +770,8 @@ export class Station {
     clearTimeout(this.timers.expect);
     this.timers.expect = setTimeout(() => {
       this.awaiting = false;
+      // Whatever the voice says from here on is about something else.
+      if (!this.telling.heard) this.telling.isCut = true;
       this.settle();
     }, 12_000);
   }
@@ -783,15 +804,17 @@ export class Station {
         this.expect();
         session.cue(cue);
       } else if (this.news.length) {
-        const { news } = this;
-        this.telling = { news: [...(this.telling.heard ? [] : this.telling.news), ...news].slice(-10), heard: false };
+        if (this.telling.heard) this.told(true);
+        // With what the voice was given before and said nothing about.
+        const news = [...this.telling.news, ...this.news].slice(-10);
+        this.telling = { news, heard: false };
         this.news = [];
         this.puts();
         this.quoted = true;
         this.expect();
         session.inform(news);
       } else {
-        if (this.telling.heard) this.told();
+        if (this.telling.heard) this.told(true);
         if (this.announcing) return this.sleep("told");
         this.phase = "listening";
       }

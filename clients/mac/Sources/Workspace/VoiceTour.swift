@@ -134,8 +134,8 @@ struct TourCard: View {
                     }
                 }
             case .powers:
-                title("What may agents do?", "They can always answer and read. The rest is up to you.")
-                PowerToggle(title: "Change files in my projects", detail: "One agent at a time, when you ask for a change.", on: voice.binding(\.edits))
+                title("What may agents do?", "They can always answer. Whether they see a project’s files is up to you, in the menu next to it.")
+                PowerToggle(title: "Change files in my projects", detail: "One agent at a time, when you ask for a change, in projects where you allow it.", on: voice.binding(\.edits))
                 PowerToggle(title: "Use this Mac", detail: "Claude or ChatGPT can open apps and websites, click and type. They ask before anything that sends, buys or deletes.", on: voice.binding(\.control))
             case .look:
                 title("Light or dark?", "The whole app follows, with every animation.")

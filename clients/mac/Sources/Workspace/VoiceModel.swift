@@ -57,6 +57,7 @@ struct VoiceSurroundings: Equatable {
     var models: [String: String] = [:]
     var root: String?
     var folders: [String] = []
+    var access: [String: String] = [:]
     var reference = ""
     var memory = false
     var isPrivate = false
@@ -226,6 +227,7 @@ struct VoiceKeys: Sendable {
         value.models = now.models.filter { !$0.value.isEmpty && VoiceConfiguration.takes($0.value) }
         value.root = now.root
         value.folders = now.folders
+        value.access = now.access
         value.reference = now.reference
         value.memory = now.memory
         value.thread = now.thread
@@ -583,7 +585,7 @@ extension WorkspaceModel {
     var surroundings: VoiceSurroundings {
         VoiceSurroundings(
             thread: active.id, models: Dictionary(uniqueKeysWithValues: modelIDs.map { ($0.rawValue, $1) }), root: root,
-            folders: voiceFolders,
+            folders: voiceFolders, access: projectAccess.mapValues(\.rawValue),
             // A private chat stays out of what agents and the voice service are told.
             // Many long pins could exceed what the station takes, and it would refuse everything sent along.
             reference: active.temporary == true ? "" : String(decoding: active.context.utf8.prefix(100_000), as: UTF8.self),
@@ -606,7 +608,9 @@ extension WorkspaceModel {
     /// Keeps what was asked and answered by voice in the thread it came from. If that thread was
     /// removed in the meantime, the result is only on the voice screen.
     func record(_ job: FinishedJob) {
-        guard !job.replies.isEmpty, var thread = job.thread.flatMap(origin) else { return }
+        if job.unlisted == true { notice = WorkspaceFailure.changesUnknown.message }
+        guard var thread = job.thread.flatMap(origin) else { return keep(job) }
+        guard !job.replies.isEmpty || job.changes != nil else { return }
         var entries = [Message(author: nil, text: job.task, source: "Voice")]
         entries += job.replies.map { reply in
             Message(author: reply.agent, text: reply.text, source: "Voice" + (reply.model.map { " · " + $0 } ?? ""))
@@ -618,7 +622,25 @@ extension WorkspaceModel {
             entries[0].queued = true
             entries[entries.count - 1].queued = true
         }
+        if let changes = job.changes {
+            if job.state == .done, !job.replies.isEmpty {
+                entries[entries.count - 1].changes = changes
+            } else {
+                let text = "I stopped before I was done. Changed so far: " + changes.files.prefix(20).map(\.path).joined(separator: ", ")
+                entries.append(Message(author: job.lead, text: text, source: "Unfinished", changes: changes))
+            }
+        }
         thread.messages += entries
         replaceThread(thread)
+    }
+
+    /// Without its thread, or when the work was done in another project, only the way back from what was changed is
+    /// kept, in a thread of its own. Nothing says what was asked: the thread that is gone may have been private.
+    private func keep(_ job: FinishedJob) {
+        guard let changes = job.changes else { return }
+        let text = "I changed files here for something you asked by voice."
+        let message = Message(author: job.lead, text: text, source: "Voice", changes: changes)
+        recent.insert(Conversation(messages: [message], root: changes.root, lead: job.lead, temporary: job.thread == nil ? nil : true), at: 0)
+        persist()
     }
 }

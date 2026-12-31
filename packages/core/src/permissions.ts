@@ -105,6 +105,9 @@ function storedIn({ projects }: PermissionsFile, root: string): Stored {
   };
 }
 
+/** Every place where ctxfile keeps data: its own folder, and those the user agreed to for a project. */
+export const dataFolders = (homedir = os.homedir()): string[] => [...new Set([path.join(homedir, ".ctxfile"), ...Object.values(read(homedir).projects).flatMap(({ data }) => data ?? [])])];
+
 /** Folders in this project that keep their data in a place of their own, which the user agreed to. */
 export function dataFoldersBelow(root: string, homedir = os.homedir()): { root: string; data: string }[] {
   const own = realPath(root);

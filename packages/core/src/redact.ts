@@ -24,22 +24,36 @@ interface SecretPattern {
 }
 
 // Order matters: specific token formats first, then structural blocks,
-// then the generic quoted-assignment catch-all.
+// then the generic quoted-assignment catch-all. Files come from anyone, so no
+// pattern may look at the same text again and again: what can start often is
+// limited in length, or stops where the next one starts.
 const SECRET_PATTERNS: SecretPattern[] = [
-  { kind: "private-key", pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g },
+  { kind: "private-key", pattern: /-----BEGIN [A-Z ]{0,40}PRIVATE KEY(?: BLOCK)?-----(?:(?!-----BEGIN )[\s\S])*?(?:-----END [A-Z ]{0,40}PRIVATE KEY(?: BLOCK)?-----|(?=-----BEGIN ))/g },
   // An Ed25519 key without its PEM frame, as in ctxfile's approval-key.json.
   { kind: "private-key", pattern: /MC4CAQAwBQYDK2VwBCIEI[A-Za-z0-9+/]{43}/g },
-  { kind: "aws-access-key", pattern: /\bAKIA[0-9A-Z]{16}\b/g },
+  { kind: "aws-access-key", pattern: /\bA[KS]IA[0-9A-Z]{16}\b/g },
   { kind: "aws-secret-key", pattern: /\baws_secret_access_key\s*[:=]\s*['"]?[A-Za-z0-9/+=]{40}['"]?/gi },
   { kind: "github-token", pattern: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b/g },
   { kind: "ctxfile-token", pattern: /\bctx_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g },
   { kind: "api-key", pattern: /\bsk-[A-Za-z0-9_-]{16,}\b/g },
+  { kind: "api-key", pattern: /\b(?:[sr]k_(?:live|test)|whsec)_[A-Za-z0-9]{16,}\b/g },
+  { kind: "api-key", pattern: /\bAIza[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])/g },
+  { kind: "gitlab-token", pattern: /\bglpat-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*/g },
+  { kind: "npm-token", pattern: /\bnpm_[A-Za-z0-9]{36}\b/g },
   { kind: "notion-token", pattern: /\b(?:ntn|secret)_[A-Za-z0-9]{20,}\b/g },
-  { kind: "slack-token", pattern: /\bxox[baprs]-[A-Za-z0-9-]{8,}\b/g },
-  { kind: "jwt", pattern: /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g },
+  { kind: "slack-token", pattern: /\b(?:xox[abeprs]|xapp-\d)-[A-Za-z0-9-]{8,}\b/g },
+  { kind: "jwt", pattern: /(?:(?<![\w-])eyJ[\w-]{8,}|(?<=-)eyJ[\w-]{8,2000})\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g },
+  { kind: "password", pattern: /(?<=:\/\/[^\s:@/'"]{0,100}:)(?![$<{])[^\s@/'"]{1,200}(?=@)/g },
   {
     kind: "assignment",
     pattern: /\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|secret|password|token)\s*[:=]\s*(['"])[^'"]{8,}\1/gi,
+  },
+  {
+    // The same under a longer name, or one in quotes as in JSON, also when that is itself in a string. A text with spaces
+    // is what a form says about a password, "${NAME}" stands for one, and a constant can hold its own name.
+    kind: "assignment",
+    pattern:
+      /(?<![\w.-])([\w.-]{0,60}(?:(?:api|access|secret|private)[_-]?key|token|secret|password|passwd|passphrase))\\?['"]?\s{0,8}(?::=|=>|[:=])\s{0,8}\\?(['"])(?!\1\\?\2|\$\{|\{\{|<|\[REDACTED:)[^'"\s]{8,}\2/gi,
   },
 ];
 

@@ -30,8 +30,8 @@ const note = z.object({
 type Note = z.infer<typeof note>;
 
 const boot = () => Date.now() - uptime() * 1000;
-/** A little longer than an agent's longest turn. */
-const LONGEST = 16 * 60_000;
+/** A little longer than an agent's longest turn, with the copies for undo before it and the comparison after it. */
+const LONGEST = 20 * 60_000;
 const OLD = 3 * 24 * 3_600_000;
 
 function running(pid: number): boolean {
@@ -69,8 +69,9 @@ export class WorkLog {
       if (!content) return rmSync(path, { force: true });
       mkdirSync(this.folder, { recursive: true, mode: 0o700 });
       // Written whole or not at all, since another station may be reading it.
-      writeFileSync(path + ".new", JSON.stringify(content), { mode: 0o600 });
-      renameSync(path + ".new", path);
+      const draft = path + "." + process.pid + ".new";
+      writeFileSync(draft, JSON.stringify(content), { mode: 0o600 });
+      renameSync(draft, path);
     } catch {
       console.error("Work can’t be noted down");
     }
@@ -85,31 +86,64 @@ export class WorkLog {
   }
 
   private others(): { file: string; pid: number }[] {
-    try {
-      return readdirSync(this.folder).flatMap((file) => {
-        const pid = Number(/^(\d+)\.json$/.exec(file)?.[1]);
-        return pid && pid !== this.id ? [{ file, pid }] : [];
-      });
-    } catch {
-      return [];
-    }
+    return readdirSync(this.folder).flatMap((file) => {
+      const pid = Number(/^(\d+)\.json$/.exec(file)?.[1]);
+      return pid && pid !== this.id ? [{ file, pid }] : [];
+    });
   }
 
   private current(pid: number, found: Note | undefined): boolean {
     return !!found && Math.abs(found.boot - boot()) < 120_000 && running(pid);
   }
 
-  /** Whether another station on this computer is changing files in this project right now. */
+  /**
+   * Takes a project for a typed chat, which works in steps that are programs of their own. The app that starts them
+   * stands for all of them, so `id` is the app's. "busy" when someone else is changing files there, and "unknown" when
+   * it can't be noted, so that nobody else would hear about it.
+   */
+  claim(root: string): "taken" | "busy" | "unknown" {
+    // Others hear about it before this looks for them, as with stations.
+    this.write(this.id + ".json", { boot: boot(), changing: [{ root, since: Date.now() }], jobs: [] });
+    if (!this.holds(root)) return "unknown";
+    if (!this.elsewhere(root)) return "taken";
+    this.release();
+    return "busy";
+  }
+  /** A typed chat can ask its helpers for longer than one agent may take, before the lead begins to change files. */
+  renew() {
+    const found = this.read(this.id + ".json");
+    if (found?.changing.length) this.write(this.id + ".json", { ...found, changing: found.changing.map((item) => ({ ...item, since: Date.now() })) });
+  }
+  release() {
+    this.write(this.id + ".json", undefined);
+  }
+  /** Whether it is noted, for everyone to see, that files in this project are being changed from here. */
+  holds(root: string): boolean {
+    return !!this.read(this.id + ".json")?.changing.some((item) => overlap(item.root, root));
+  }
+
+  /** Whether someone else on this computer is changing files in this project right now. */
   elsewhere(root: string): boolean {
-    return this.others().some(({ file, pid }) => {
-      const found = this.read(file);
-      return this.current(pid, found) && !!found?.changing.some((item) => Date.now() - item.since < LONGEST && overlap(item.root, root));
-    });
+    try {
+      return this.others().some(({ file, pid }) => {
+        const found = this.read(file);
+        return this.current(pid, found) && !!found?.changing.some((item) => Date.now() - item.since < LONGEST && overlap(item.root, root));
+      });
+    } catch (error) {
+      // Without the folder nobody noted anything yet. When it can't be looked into, somebody may have.
+      return !(error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR"));
+    }
   }
 
   /** What stations that are gone left unfinished. Each is only ever told once, and stays for later when it isn't `ours`. */
   lost(ours: (job: Going) => boolean = () => true): Going[] {
-    return this.others().flatMap(({ file, pid }) => {
+    let others: { file: string; pid: number }[] = [];
+    try {
+      others = this.others();
+    } catch {
+      // There is nothing to tell.
+    }
+    return others.flatMap(({ file, pid }) => {
       const found = this.read(file);
       if (this.current(pid, found)) return [];
       const mine = join(this.folder, file + "." + this.id);

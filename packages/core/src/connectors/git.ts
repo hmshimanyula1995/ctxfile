@@ -1,10 +1,11 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { truncateToTokens } from "../engine/tokens.js";
 import type { GitState } from "../engine/types.js";
-import { realPath } from "../paths.js";
+import { isWithin, realPath } from "../paths.js";
 import { closedGit, gitIn, type RunGit } from "../project-git.js";
 import { redactContent } from "../redact.js";
+import { UserError } from "../user-error.js";
 import type { Connector, SnapshotInput } from "./types.js";
 
 const COMMIT_LIMIT = 15;
@@ -17,6 +18,31 @@ function redact(text: string): string {
 
 /** The changes inside a submodule are its own, and looking for them would start git there. */
 const SUBMODULES = "--ignore-submodules=dirty";
+
+/** What git reads names and commits from. */
+const HISTORY = ["HEAD", "index", "packed-refs", "refs", "reftable"];
+
+/**
+ * Whether what git reads here belongs to this folder. Someone who hands over a
+ * folder can make its .git lead to another repository of the user. Where it
+ * lies elsewhere for a good reason, that repository names this folder too.
+ */
+export async function isOwnRepository(git: RunGit, root: string): Promise<boolean> {
+  const ask = async (...question: string[]): Promise<string> => (await git(question)).replace(/\r?\n$/, "");
+  // In one question: starting a program takes its time on Windows.
+  const [at = "", common = ""] = (await ask("rev-parse", "--absolute-git-dir", "--git-common-dir")).split(/\r?\n/);
+  const folder = realPath(at);
+  if (isWithin(folder, root)) {
+    const shared = path.resolve(root, common);
+    // Fails for a commit that is checked out without a branch.
+    const branch = await ask("symbolic-ref", "--quiet", "HEAD").catch(() => "HEAD");
+    return [shared, ...[...HISTORY, branch].flatMap((name) => [path.join(folder, name), path.join(shared, name)])].every((place) => isWithin(realPath(place), root));
+  }
+  const worktree = path.join(folder, "gitdir");
+  if (existsSync(worktree)) return realPath(path.resolve(folder, readFileSync(worktree, "utf8").trim())) === realPath(path.join(root, ".git"));
+  const submodule = await ask("config", "--file", path.join(folder, "config"), "--get", "core.worktree").catch(() => null);
+  return submodule !== null && realPath(path.resolve(folder, submodule)) === realPath(root);
+}
 
 async function readStatus(git: RunGit): Promise<Omit<GitState, "commits" | "diffSummary">> {
   const state = { branch: "(detached)", staged: [] as string[], modified: [] as string[], untracked: [] as string[], ahead: 0, behind: 0 };
@@ -57,6 +83,12 @@ export const gitConnector: Connector = {
     const git = await closedGit(gitIn(config.root));
     const top = (await git(["rev-parse", "--show-toplevel"])).trim();
     if (realPath(top) !== realPath(config.root)) throw new Error("This project's git settings point to another folder.");
+    if (!(await isOwnRepository(git, config.root))) {
+      throw new UserError(
+        "This project's .git leads to a repository that doesn't name this folder as its own, so nothing is read from there. " +
+          "If it is yours, run `git worktree repair` here for a worktree, or `git config core.worktree <this folder>` for a repository you keep elsewhere."
+      );
+    }
 
     const reads = [readStatus(git), readCommits(git), git(["diff", "--stat", "--no-color", "--no-ext-diff", "--no-textconv", SUBMODULES])] as const;
     // One can fail early, as the log does before the first commit. Windows keeps the folder

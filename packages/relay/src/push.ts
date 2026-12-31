@@ -48,6 +48,7 @@ export const PUSH_RETRY_SCHEDULE_MS = [60_000, 5 * 60_000, 30 * 60_000, 2 * 3_60
 const SEND_TIMEOUT_MS = 5_000;
 const MAX_RESPONSE_BYTES = 64 * 1024;
 const WORKER_INTERVAL_MS = 5_000;
+const KEEP_SENT_MS = 90 * 24 * 60 * 60_000;
 const BATCH = 20;
 /** Claude Code Routines accept 30 fires an hour per routine; stay under it. */
 const ROUTINE_FIRES_PER_HOUR = 25;
@@ -427,6 +428,8 @@ export class PushService {
     if (targets.length === 0) return;
     // An event names the thread and the task; a private thread's never leave.
     if (await isThreadPrivate(this.db, this.keyring, vault, task.thread)) return;
+    // What was sent is only kept for a look back. By then no task of that time is open any more.
+    this.db.db.prepare("DELETE FROM push_outbox WHERE vault_id = ? AND status != 'pending' AND created_at < ?").run(vault.id, now - KEEP_SENT_MS);
     const enqueue = (targetId: string, id: string, type: PushEventType): void => {
       this.db.db
         .prepare(

@@ -1,11 +1,9 @@
-import { existsSync } from "node:fs";
-import path from "node:path";
 import { loadConfig, type ResolvedConfig } from "./config.js";
-import { newestHandoff, type Handoff } from "./connectors/sessions/index.js";
+import { newestHandoff, type Handoff, type PrivateChats } from "./connectors/sessions/index.js";
 import { TOOL_NAMES } from "./handover.js";
 import { sessionMark } from "./kept-handovers.js";
-import { dataFoldersBelow, SESSION_SOURCES, sessionSources, type SessionSource } from "./permissions.js";
-import { IngestStore } from "./storage/ingest-store.js";
+import { SESSION_SOURCES, sessionSources, type SessionSource } from "./permissions.js";
+import { privateAt, privateBelow, together, type Saved } from "./private-chats.js";
 
 /** Takes the user's newest chat out of another tool for a command, with the user's consent. */
 
@@ -16,36 +14,26 @@ export function toTool(name: string): SessionSource {
   return tool;
 }
 
-function privateIn(data: string, root: string): string[] {
-  const file = path.join(data, "ingest.db");
-  if (!existsSync(file)) return [];
-  const store = new IngestStore(file);
-  try {
-    return store.privateSessionIds(root);
-  } finally {
-    store.close();
-  }
-}
-
-/** The sessions of private threads, by their marks: this project's, which fail when they can't be told so that none is
-    given out by mistake, and those of the project an earlier chat was about, which can keep its data elsewhere. */
-export function privateSessions(config: ResolvedConfig, homedir?: string, own = () => privateIn(config.cacheDir, config.root)): (root: string, data?: string) => ReadonlySet<string> | null {
-  const known = new Map<string, string[]>();
-  const kept = (key: string, read: () => string[]): string[] => {
-    const ids = known.get(key) ?? read();
-    known.set(key, ids);
-    return ids;
+/** The chats in private threads: this project's, which fail when they can't be told so that none is given out by
+    mistake, and those of the project an earlier chat was about, which can keep its data elsewhere. */
+export function privateSessions(config: ResolvedConfig, homedir?: string, own = () => privateAt(config.cacheDir, config.root)): (root: string, data?: string) => PrivateChats | null {
+  const known = new Map<string, Saved>();
+  const kept = (key: string, read: () => Saved): Saved => {
+    const saved = known.get(key) ?? read();
+    known.set(key, saved);
+    return saved;
   };
-  /** Of a project and the folders in it. Their chats are about it too, and each can keep its data in a place of its own. */
-  const whole = (root: string): string[] =>
-    kept(JSON.stringify([root]), () => [
-      ...(root === config.root ? own() : privateIn(loadConfig({ root, homedir }).cacheDir, root)),
-      ...dataFoldersBelow(root, homedir).flatMap((folder) => privateIn(folder.data, folder.root)),
-    ]);
+  const whole = (root: string): Saved =>
+    kept(JSON.stringify([root]), () => {
+      if (root === config.root) return together(own(), privateBelow(config, homedir));
+      const other = loadConfig({ root, homedir });
+      return together(privateAt(other.cacheDir, root), privateBelow(other, homedir));
+    });
+  const marked = ({ ids, unnamed }: Saved): PrivateChats => ({ marks: new Set(ids.map(sessionMark)), unnamed });
   return (root, data) => {
-    if (root === config.root && data === undefined) return new Set(whole(root).map(sessionMark));
+    if (root === config.root && data === undefined) return marked(whole(root));
     try {
-      return new Set([...whole(root), ...(data === undefined ? [] : kept(JSON.stringify([root, data]), () => privateIn(data, root)))].map(sessionMark));
+      return marked(data === undefined ? whole(root) : together(whole(root), kept(JSON.stringify([root, data]), () => privateAt(data, root))));
     } catch {
       return null;
     }

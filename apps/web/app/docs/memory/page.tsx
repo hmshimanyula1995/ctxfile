@@ -143,7 +143,7 @@ export default function MemoryDocs() {
       <p>
         An imported &ldquo;always do X&rdquo; is exactly what a planted memory would look like. So{" "}
         <code>instruction</code> and <code>identity</code> entries land <strong>pending</strong> and never reach
-        any agent until you approve them. Everything else lands active, labeled agent-reported untrusted data
+        any agent until you approve them, in the dashboard or in your own terminal. Agents can&apos;t. Everything else lands active, labeled agent-reported untrusted data
         like the rest of a snapshot.
       </p>
       <ul>

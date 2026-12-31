@@ -91,8 +91,11 @@ export async function buildContext(
     }
   };
 
-  const early = await Promise.all(connectors.map((connector) => (connector.first ? run(connector) : null)));
-  for (const result of await Promise.all(connectors.map((connector, i) => early[i] ?? run(connector)))) {
+  const results = new Map<Connector, Awaited<ReturnType<typeof run>>>();
+  for (const turn of [connectors.filter(({ first }) => first), connectors.filter(({ first, last }) => !first && !last), connectors.filter(({ last }) => last)]) {
+    await Promise.all(turn.map(async (connector) => results.set(connector, await run(connector))));
+  }
+  for (const result of connectors.flatMap((connector) => results.get(connector) ?? [])) {
     const { partial, ...status } = result;
     ctx.meta.connectors.push(status);
     if (partial) mergePartial(ctx, partial);

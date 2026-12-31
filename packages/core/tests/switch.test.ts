@@ -112,11 +112,11 @@ describe("ctxfile switch", () => {
     writeFileSync(path.join(folder, "rollout-1.jsonl"), `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);
   }
 
-  function codexChatIn(folder: string, text: string): void {
+  function codexChatIn(folder: string, text: string, id: string): void {
     const chosen = root;
     root = folder;
     mkdirSync(root, { recursive: true });
-    codexChat(text, undefined, "other");
+    codexChat(text, undefined, id);
     root = chosen;
   }
 
@@ -762,6 +762,31 @@ describe("ctxfile switch", () => {
     expect(JSON.stringify(result)).not.toContain("velvet");
   });
 
+  it("gives out no chat that a private save without an id can be from, by none of the ways", async () => {
+    setSessionSources(root, ["claude-code", "codex"], home);
+    claudeChat(["add retries"], { at: "2026-12-30T10:00:00.000Z" });
+    codexChat("the velvet plan", "2026-12-30T11:00:00.000Z");
+    const { launched } = await run(["claude", "go on"]);
+    expect(launched!.text).toContain("velvet");
+    const store = new IngestStore(path.join(loadConfig({ root }).cacheDir, "ingest.db"));
+    const save = { ctxfile_ingest_schema: "2", source: { harness: "codex" }, session: { summary: "a secret plan", thread: "Secret" } };
+    store.ingest(root, ingestInputSchema.parse(save), Date.parse("2026-12-30T11:05:00.000Z"), "save_session");
+    expect(store.setThreadPrivate(root, store.listThreads(root)[0]!.id, true, Date.now())).toBe(true);
+    store.close();
+    expect((await run(["--print"])).printed).toContain("add retries");
+    await expect(run(["--print", "--from", "codex"])).rejects.toThrow(/private thread/);
+    const result = await (await connect("stdio")).callTool({ name: "continue_thread", arguments: { from: "codex" } });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result)).not.toContain("velvet");
+    // Nor as the beginning of one that took it over.
+    const folder = path.join(home, ".claude", "projects", encodeProjectPath(root));
+    claudeChat([launched!.args[0]!, "Going on."], { at: "2026-12-30T12:00:00.000Z" });
+    expect(readdirSync(folder)).toEqual(["s1.jsonl"]);
+    const { printed } = await run(["--print", "--from", "claude"]);
+    expect(printed).toContain("Going on.");
+    expect(printed).not.toContain("velvet");
+  });
+
   it("counts the private threads of folders in the project, whose chats are about it too", async () => {
     setSessionSources(root, ["claude-code", "codex"], home);
     claudeChat(["add retries"]);
@@ -776,14 +801,25 @@ describe("ctxfile switch", () => {
     expect(printed).not.toContain("velvet");
     // Also when that folder keeps its data in a place of its own.
     setSessionSources(whole, ["codex"], home);
-    codexChatIn(path.join(whole, "packages", "other"), "the other velvet plan");
+    codexChatIn(path.join(whole, "packages", "other"), "the other velvet plan", "other");
     expect((await run(["--print"])).printed).toContain("other velvet");
     const other = path.join(whole, "packages", "other");
     writeFileSync(path.join(other, ".ctxfile.json"), JSON.stringify({ cacheDir: path.join(home, "own-data") }));
     const config = loadConfig({ root: other });
     allowSettings(config, settingsRequest(config)!.hash, home);
+    const seen = async () => JSON.stringify(await (await connect("stdio")).callTool({ name: "get_context", arguments: {} }));
     makePrivate("other", other);
+    expect(await seen()).not.toContain("other velvet");
     await expect(run(["--print"])).rejects.toThrow(/private thread/);
+    // And the other way round: the project keeps its own apart, and the folder in it doesn't.
+    writeFileSync(path.join(whole, ".ctxfile.json"), JSON.stringify({ cacheDir: path.join(home, "own-data-two") }));
+    const apart = loadConfig({ root: whole });
+    allowSettings(apart, settingsRequest(apart)!.hash, home);
+    codexChatIn(path.join(whole, "packages", "third"), "the third velvet plan", "third");
+    expect((await run(["--print"])).printed).toContain("third velvet");
+    makePrivate("third", path.join(whole, "packages", "third"));
+    await expect(run(["--print"])).rejects.toThrow(/private thread/);
+    rmSync(path.join(whole, ".ctxfile.json"));
     setSessionSources(whole, ["claude-code", "codex"], home);
     // One next to it, with a name that begins the same, is none of its business.
     mkdirSync(`${whole}-two`);

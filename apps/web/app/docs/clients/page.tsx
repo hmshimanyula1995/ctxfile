@@ -37,6 +37,13 @@ export default function Clients() {
           file is backed up. Global backups use <code>&lt;file&gt;.ctxfile-backup</code>. Project backups go in{" "}
           <code>~/.ctxfile/client-backups</code>. Review project settings for credentials before sharing them.
         </p>
+        <p>
+          <code>npx</code> looks for ctxfile in the open project first, so somebody else&apos;s project could put a
+          program of its own there. The line <code>connect</code> writes leaves the project out, and connecting again
+          replaces the one that earlier versions wrote. If you type an <code>npx</code> line yourself, add{" "}
+          <code>--prefix</code> and your home folder after <code>npx</code>, or install ctxfile with{" "}
+          <code>npm install -g ctxfile</code>.
+        </p>
         <pre>{`npm install -g ctxfile
 ctxfile connect              # what is on this machine
 ctxfile connect claude-code codex --dry-run

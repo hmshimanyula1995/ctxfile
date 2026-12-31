@@ -93,6 +93,10 @@ struct VoiceView: View {
                 Label(voice.state?.project.map { URL(filePath: $0).lastPathComponent } ?? "No project", systemImage: "folder")
             }.menuStyle(.button).buttonStyle(GlassButton()).fixedSize().disabled(model.locked)
                 .help(model.locked ? "You can change the project once the answer in your workspace has arrived" : "The project agents work in")
+            // The voice can be sent to another project than the one that is open here.
+            if let root = model.root, voice.state?.project == URL(filePath: root).lastPathComponent {
+                AccessControl(model: model).menuStyle(.button).buttonStyle(GlassButton()).disabled(model.locked)
+            }
             Button("Voice settings", systemImage: "slider.horizontal.3") { voice.showingSetup = true }
                 .labelStyle(.iconOnly).buttonStyle(GlassButton()).help("Voice settings and phone")
         }

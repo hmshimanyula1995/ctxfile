@@ -1,6 +1,6 @@
 import { Buffer } from "node:buffer";
 import { setTimeout as delay } from "node:timers/promises";
-import { RecordTooLargeError, RelayBusyError, RelayConflictError, WAITS, type RelayPutOptions, type RelayStore, type SyncBlobMeta } from "./client.js";
+import { RecordTooLargeError, RelayBusyError, RelayConflictError, VaultFullError, WAITS, type RelayPutOptions, type RelayStore, type SyncBlobMeta } from "./client.js";
 import { refusalOf } from "./refusal.js";
 
 /**
@@ -52,6 +52,7 @@ export class HttpRelayStore implements RelayStore {
       response = await send();
     }
     if (response.status === 413) throw new RecordTooLargeError();
+    if (response.status === 507) throw new VaultFullError((await refusalOf(response, path)).message);
     if (!response.ok && response.status !== 404 && response.status !== 409) throw await refusalOf(response, path);
     return response;
   }

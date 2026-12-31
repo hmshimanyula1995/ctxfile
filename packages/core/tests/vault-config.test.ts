@@ -1,8 +1,8 @@
-import { closeSync, lstatSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createVault, loadVaultConfig, saveVaultConfig, type VaultConfig } from "../src/sync/vault.js";
+import { createVault, isReadableOnTheWay, loadVaultConfig, saveVaultConfig, type VaultConfig } from "../src/sync/vault.js";
 
 /** Who may read each file, looked at the moment it was written. */
 const modes = vi.hoisted((): number[] => []);
@@ -60,6 +60,11 @@ describe.skipIf(process.platform === "win32")("the file with the vault token", (
   });
 });
 
+it("knows which relays the token would travel to in the open", () => {
+  for (const url of ["http://relay.example", "http://192.168.1.5:5959", "http://127.evil.example"]) expect([url, isReadableOnTheWay(url)]).toEqual([url, true]);
+  for (const url of ["https://relay.example", "http://127.0.0.1:5959", "http://localhost:5959", "http://[::1]:5959", "nonsense"]) expect([url, isReadableOnTheWay(url)]).toEqual([url, false]);
+});
+
 describe("what is kept of a vault that is not finished", () => {
   const INVITE = "ctxi_one-time-code";
   const PASSPHRASE = "a-long-test-passphrase";
@@ -83,7 +88,7 @@ describe("what is kept of a vault that is not finished", () => {
     if (!there) throw new TypeError("fetch failed");
     return Response.json({ vault_id: "v1", token: "ctx_token-of-this-device" });
   };
-  const create = (there: boolean, more: { relayUrl?: string; invite?: string } = {}) =>
+  const create = (there: boolean, more: { relayUrl?: string; invite?: string; fetchImpl?: typeof fetch } = {}) =>
     createVault({
       relayUrl: "https://relay.example", name: "Home", mode: "strict", passphrase: PASSPHRASE, invite: INVITE,
       kdf: { opsLimit: 1, memLimit: 8192 }, configPath: file, fetchImpl: relay(there), ...more,
@@ -101,8 +106,28 @@ describe("what is kept of a vault that is not finished", () => {
     expect(bodies[1]!.request_id).toBe(bodies[0]!.request_id);
     expect(readdirSync(path.dirname(file))).toEqual(["vault.json"]);
 
+    rmSync(file);
     await create(true);
     expect(bodies[2]!.request_id).not.toBe(bodies[0]!.request_id);
+  });
+
+  it("loses no token when another vault is set up at the same time", async () => {
+    const other = { ...config("ctx_token-of-the-other"), vaultId: "v2" };
+    const meanwhile: typeof fetch = async (input, init) => {
+      saveVaultConfig(other, file);
+      return relay(true)(input, init);
+    };
+    // The relay has the new vault by then, and only this run can tell its recovery code.
+    const made = await create(true, { fetchImpl: meanwhile });
+    expect(made).toMatchObject({ savedAt: `${file}.v1`, recoveryCode: expect.stringMatching(/\w{4}-/) });
+    expect(loadVaultConfig(file)).toEqual(other);
+    expect(loadVaultConfig(`${file}.v1`)).toMatchObject({ vaultId: "v1", token: "ctx_token-of-this-device" });
+    // It is finished, so nothing is left to ask for once more. And what was kept beside stays as well.
+    rmSync(file);
+    const again = await create(true, { fetchImpl: meanwhile });
+    expect(again.savedAt).toMatch(/vault\.json\.v1\.[0-9a-f]{8}$/);
+    expect(readdirSync(path.dirname(file)).sort()).toEqual(["vault.json", "vault.json.v1", path.basename(again.savedAt)].sort());
+    if (process.platform !== "win32") expect(statSync(again.savedAt).mode & 0o777).toBe(0o600);
   });
 
   it("counts only for the relay it was meant for", async () => {
@@ -133,6 +158,7 @@ describe("what is kept of a vault that is not finished", () => {
     await expect(create(false)).rejects.toThrow();
     for (const damaged of ["", "null", '{"requestId":7}']) {
       writeFileSync(note, damaged);
+      rmSync(file, { force: true });
       await create(true);
       expect(bodies.at(-1)!.request_id).toMatch(/^[\w-]{32,}$/);
     }

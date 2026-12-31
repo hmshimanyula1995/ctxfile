@@ -53,13 +53,13 @@ import {
 } from "ctxfile";
 import { z } from "zod";
 import type { KeyProvider } from "./keyring.js";
-import type { RelayDb, VaultRow } from "./store.js";
+import { MANAGE_SCOPE, VaultFull, type RelayDb, type VaultRow } from "./store.js";
 import {
   inThread,
   loadView,
   readTask,
   storedThreadTitle,
-  touchThread,
+  storeInThread,
   withVaultLock,
   writeMemories,
   writeSession,
@@ -80,6 +80,8 @@ export interface GrantScope {
   thread: string;
   permission: "read" | "read+ingest";
   grantName: string;
+  /** The id of its token: a guest changes only what it saved itself. */
+  tokenId: string;
 }
 
 export interface VaultServerOptions {
@@ -142,10 +144,9 @@ export function createVaultMcpServer(options: VaultServerOptions): McpServer {
       if (!grant.thread || scope === "read:tasks" || scope === "write:tasks") return false;
       return scope === "read:context" ? true : grant.permission === "read+ingest";
     }
-    // Only a full legacy device token (both old scopes) is read as holding the
-    // task scopes; a narrower token never gains them by upgrade.
-    const legacyDevice = options.scopes.includes("read:context") && options.scopes.includes("write:sessions");
-    if (scope === "read:tasks" || scope === "write:tasks") return options.scopes.includes(scope) || legacyDevice;
+    // Only a device's token is read as holding the task scopes. One for an app
+    // has what it was given and nothing else.
+    if (scope === "read:tasks" || scope === "write:tasks") return options.scopes.includes(scope) || options.scopes.includes(MANAGE_SCOPE);
     return options.scopes.includes(scope);
   };
   const server = new McpServer({ name: "ctxfile-relay", version: options.version }, { instructions: SERVER_INSTRUCTIONS });
@@ -329,7 +330,7 @@ export function createVaultMcpServer(options: VaultServerOptions): McpServer {
         suggested_first_prompt: session.suggested_first_prompt ?? null,
         transcript: session.transcript ?? null,
         trigger: session.trigger,
-        threadOnly: grant !== undefined,
+        guest: grant?.tokenId,
       }, now);
       const thread = threadShown(result, session.thread ?? grant?.thread);
       record("mcp.save_session", {
@@ -340,6 +341,7 @@ export function createVaultMcpServer(options: VaultServerOptions): McpServer {
         harness,
       });
       // Grants stay thread-scoped: their directives are not promoted to vault-wide memory.
+      let isFull = false;
       const directives =
         !grant && session.user_directives && session.user_directives.length > 0
           ? await writeMemories(db, keyring, vault, {
@@ -348,7 +350,12 @@ export function createVaultMcpServer(options: VaultServerOptions): McpServer {
               scope: "project",
               complete: true,
               entries: session.user_directives.map((text) => ({ category: "instruction", text, verbatim: true, origin: "stored", date: null })),
-            }, now)
+            }, now).catch((error: unknown) => {
+              // The session is stored by now, and to say that it isn't would have it saved twice.
+              if (!(error instanceof VaultFull)) throw error;
+              isFull = true;
+              return null;
+            })
           : null;
       const text = [
         // B4 parity with the local server: auto saves lead with the
@@ -360,6 +367,7 @@ export function createVaultMcpServer(options: VaultServerOptions): McpServer {
           : null,
         session.handoff === true ? "Handoff package stored." : null,
         directives ? describeDirectives(directives) : null,
+        isFull ? "The vault is full, so not all of the user's instructions in this save were kept. Tell the user." : null,
         thread
           ? `Saved session ${result.sessionId} (rev ${result.revision}) to thread "${thread}" in the vault.`
           : `Saved session ${result.sessionId} (rev ${result.revision}) to the vault.`,
@@ -651,7 +659,7 @@ export function createVaultMcpServer(options: VaultServerOptions): McpServer {
         suggested_first_prompt: session.suggested_first_prompt ?? null,
         transcript: session.transcript ?? null,
         trigger: session.trigger,
-        threadOnly: grant !== undefined,
+        guest: grant?.tokenId,
       }, now);
       record("mcp.ingest_context", { session: result.sessionId, thread: result.threadTitle });
       const thread = threadShown(result, session.thread ?? grant?.thread);
@@ -754,10 +762,9 @@ export function createVaultMcpServer(options: VaultServerOptions): McpServer {
         const existingThread = v.threads.find((t) => t.title.toLowerCase() === key);
         const title = existingThread?.title ?? redact(clean.thread.trim());
         const task = createTaskRecord({ ...clean, thread: title }, { now, postedBy: actor });
-        if (!(await writeTask(db, keyring, vault, task, null))) {
+        if (!(await storeInThread(db, keyring, vault, title, now, () => writeTask(db, keyring, vault, task, null)))) {
           return { ok: false as const, error: "could not store the task (id collision); retry once" };
         }
-        await touchThread(db, keyring, vault, title, now);
         options.onTaskWritten?.(task);
         return { ok: true as const, task };
       }),

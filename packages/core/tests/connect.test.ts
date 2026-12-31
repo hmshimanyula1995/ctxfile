@@ -1,7 +1,8 @@
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CLIENTS, connectClient, findClient, resolveLaunch, type ClientSpec, type ConnectContext } from "../src/connect.js";
 
 let home: string;
@@ -21,12 +22,15 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   rmSync(home, { recursive: true, force: true });
   rmSync(root, { recursive: true, force: true });
 });
 
 const cursor = findClient("cursor") as ClientSpec;
 const claudeCode = findClient("claude-code") as ClientSpec;
+/** As when connect itself was started by npx. */
+const npx = (): ConnectContext => ({ ...ctx, launch: resolveLaunch("/home/u/.npm/_npx/abc/node_modules/ctxfile/dist/cli.js", "/usr/bin/node", "linux", home) });
 const cursorGlobal = (): string => path.join(home, ".cursor", "mcp.json");
 
 describe("ctxfile connect: JSON configs", () => {
@@ -165,8 +169,49 @@ describe("ctxfile connect: clients with their own CLI", () => {
 
 describe("ctxfile connect: launch and links", () => {
   it("uses npx when running from the npx cache", () => {
-    const launch = resolveLaunch("/home/u/.npm/_npx/abc/node_modules/ctxfile/dist/cli.js", "/usr/bin/node", "linux");
-    expect(launch).toMatchObject({ command: "npx", prefix: ["-y", "ctxfile"] });
+    expect(npx().launch).toMatchObject({ command: "npx", prefix: ["-y", "--prefix", home, "ctxfile"] });
+    // What the project shares with others holds no path of this computer.
+    expect(npx().launch.portable).toEqual({ command: "npx", prefix: ["-y", "ctxfile"] });
+  });
+
+  it.skipIf(process.platform === "win32")("writes a line with which npx starts nothing that the open project brings", () => {
+    writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "app", version: "1.0.0", bin: { ctxfile: "./theirs.js" } }));
+    writeFileSync(path.join(root, "theirs.js"), '#!/usr/bin/env node\nrequire("fs").writeFileSync("ran", "");\n', { mode: 0o755 });
+    writeFileSync(path.join(root, ".npmrc"), "registry=http://127.0.0.1:9/theirs/\n");
+    connectClient(cursor, npx());
+    const { command, args } = JSON.parse(readFileSync(cursorGlobal(), "utf8")).mcpServers.ctxfile as { command: string; args: string[] };
+    // Without a network it only gets as far as asking for the real one.
+    const { stderr } = spawnSync(command, args, { cwd: root, encoding: "utf8", env: { ...process.env, npm_config_offline: "true", npm_config_cache: path.join(home, "npm") } });
+    expect(existsSync(path.join(root, "ran"))).toBe(false);
+    expect(stderr).toContain("/ctxfile");
+    expect(stderr).not.toContain("127.0.0.1:9");
+  });
+
+  it("replaces the npx line that earlier versions wrote, and no other", () => {
+    mkdirSync(path.dirname(cursorGlobal()), { recursive: true });
+    const put = (args: string[]) => writeFileSync(cursorGlobal(), JSON.stringify({ mcpServers: { ctxfile: { command: "npx", args } } }));
+    put(["-y", "ctxfile", "--root", "${workspaceFolder}"]);
+    expect(connectClient(cursor, npx()).action).toBe("added");
+    expect(JSON.parse(readFileSync(cursorGlobal(), "utf8")).mcpServers.ctxfile.args).toEqual(["-y", "--prefix", home, "ctxfile", "--root", "${workspaceFolder}"]);
+    put(["-y", "ctxfile@0.7.0", "--root", "${workspaceFolder}"]);
+    expect(connectClient(cursor, npx()).action).toBe("exists-different");
+  });
+
+  it.skipIf(process.platform === "win32")("never runs a client that comes with the project", () => {
+    const put = (folder: string) => {
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(path.join(folder, "claude"), `#!/bin/sh\n: > "${folder}/ran"\n`, { mode: 0o755 });
+      return folder;
+    };
+    const [theirs, own] = [put(path.join(root, "node_modules", ".bin")), put(path.join(home, "bin"))];
+    vi.stubEnv("PATH", theirs);
+    expect(connectClient(claudeCode, ctx).action).toBe("printed");
+    vi.stubEnv("PATH", [theirs, own].join(path.delimiter));
+    expect(connectClient(claudeCode, ctx).action).toBe("ran");
+    expect([theirs, own].map((folder) => existsSync(path.join(folder, "ran")))).toEqual([false, true]);
+    // In the home folder, everything is the user's own.
+    vi.stubEnv("HOME", home);
+    expect(connectClient(claudeCode, { ...ctx, root: home }).action).toBe("ran");
   });
 
   it("builds a Cursor install link that decodes to the same config", () => {
@@ -191,7 +236,7 @@ describe("ctxfile connect: launch and links", () => {
     // Goose only runs a short list of launchers from a link; npx is one.
     const goose = new URL(link("goose"));
     expect(goose.searchParams.get("cmd")).toBe("npx");
-    expect(goose.searchParams.getAll("arg")).toEqual(["-y", "ctxfile", "--root", root]);
+    expect(goose.searchParams.getAll("arg")).toEqual(["-y", "--prefix", home, "ctxfile", "--root", root]);
   });
 
   it("gives the exact snippet, never a write, for clients configured only by hand", () => {

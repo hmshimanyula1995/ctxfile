@@ -18,6 +18,8 @@ export interface Connector {
   name: string;
   /** Runs before the others, whose files fill whatever is left of the token budget. */
   first?: boolean;
+  /** Runs after them, and gets what they left of it. */
+  last?: boolean;
   isEnabled(config: ResolvedConfig): boolean;
   snapshot(input: SnapshotInput): Promise<Partial<ContextObject>>;
 }

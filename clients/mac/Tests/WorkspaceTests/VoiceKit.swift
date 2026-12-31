@@ -223,7 +223,10 @@ func job(_ id: String, _ status: String) -> [String: Any] {
     }
     /// Replaces what is in the field with this placeholder, the way typing does. Whether there was one.
     func type(_ text: String, into placeholder: String) async -> Bool {
-        guard let field = field(placeholder), window.makeFirstResponder(field), let editor = field.currentEditor() as? NSTextView else { return false }
+        guard let field = field(placeholder) else { return false }
+        // Whoever goes on typing doesn't leave the field first. For a moment nobody would be in it, and the view may act on that.
+        if field.currentEditor() == nil, !window.makeFirstResponder(field) { return false }
+        guard let editor = field.currentEditor() as? NSTextView else { return false }
         editor.selectAll(nil)
         editor.insertText(text, replacementRange: editor.selectedRange())
         await settle()

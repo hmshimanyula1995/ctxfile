@@ -77,6 +77,7 @@ extension WorkspaceModel {
                 vaultStatus += " · \(conflicts) conflicts. Review shared tasks."
             }
             if let count = response.tooLarge { vaultStatus += " · \(count) too large to share" }
+            if let count = response.noRoom { vaultStatus += " · \(count) not shared, because the vault is full" }
             if let count = response.unreadable { vaultStatus += " · \(count) unreadable, left out" }
             if connect != nil && automatic { keepUnlocked(target, secret: secret) }
         } catch {

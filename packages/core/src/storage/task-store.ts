@@ -415,7 +415,7 @@ export class TaskStore {
         payload: textEncoder.encode(JSON.stringify(payload)),
         // A task never pushed must not exist on the relay yet (null).
         baseVersion: row.synced_version,
-        ...(isHidden ? (isOpenState(task.state) && !task.deleted ? { withheld: true } : { onlyWith: naturalId }) : {}),
+        ...(isHidden ? (isOpenState(task.state) && !task.deleted ? { withheld: true } : { onlyWith: naturalId }) : { within: `thread:${task.thread.toLowerCase()}` }),
       });
     }
     return entries;
@@ -452,7 +452,7 @@ export class TaskStore {
         deleted: false,
         merges: true,
         payload: textEncoder.encode(JSON.stringify(payload)),
-        ...(hidden.has(row.title.toLowerCase()) ? { onlyWith: `thread:${row.title.toLowerCase()}` } : {}),
+        ...(hidden.has(row.title.toLowerCase()) ? { onlyWith: `thread:${row.title.toLowerCase()}` } : { within: `thread:${row.title.toLowerCase()}` }),
       };
     });
   }

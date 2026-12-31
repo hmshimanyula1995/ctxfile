@@ -6,9 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadConfig, type ResolvedConfig } from "../src/config.js";
 import type { Provider } from "../src/consult/providers.js";
 import { createSnapshotService } from "../src/engine/service.js";
+import type { ContextObject } from "../src/engine/types.js";
 import { KeyUnavailableError } from "../src/memory/keychain.js";
 import { openEncryptedStores, type EncryptedStores } from "../src/memory/stores.js";
 import { changeSessionSources, sessionSources, setSessionSources, settingsAllowed, settingsRequest } from "../src/permissions.js";
+import { SnapshotCache } from "../src/storage/cache.js";
 import { generateToken } from "../src/ui/security.js";
 import { createUiServer, listenOnAvailablePort } from "../src/ui/server.js";
 
@@ -68,9 +70,14 @@ describe("the dashboard's local features", () => {
 
   it("turns the chats of other tools on and off", async () => {
     await start();
+    const cache = new SnapshotCache(path.join(config.cacheDir, "cache.db"));
+    cache.save(root, { meta: { tokensUsed: 1 } } as ContextObject);
     expect(await json(await post("permissions/sessions", { on: ["codex", "cursor"] }))).toEqual({ on: ["cursor", "codex"] });
     expect(sessionSources(root, home)).toEqual(["cursor", "codex"]);
+    expect(cache.recent(root)).toHaveLength(1);
     expect(await json(await post("permissions/sessions", { on: [] }))).toEqual({ on: [] });
+    expect(cache.recent(root)).toHaveLength(0); // what was read of them goes too
+    cache.close();
     for (const body of [{}, { on: "codex" }, { on: ["codex", "/etc"] }]) expect((await post("permissions/sessions", body)).status).toBe(400);
     expect(sessionSources(root, home)).toEqual([]);
   });

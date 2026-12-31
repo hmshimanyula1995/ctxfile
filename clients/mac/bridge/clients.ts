@@ -1,9 +1,10 @@
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { accessSync, constants, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { AgentModel } from "../shared/voice.js";
-import { Family } from "./family.js";
+import { Family, MARK } from "./family.js";
 import { boundary } from "./protection.js";
 import { CONTROL_WAIT, modelID, type Models, type Output, type PlanLimits, type Question } from "./providers/contract.js";
 import { clientAgent, providers, type Agent } from "./providers/registry.js";
@@ -100,7 +101,8 @@ export async function execute({
   return new Promise((resolve, reject) => {
     // macOS script provides a PTY for desktop launchers that require one. It passes
     // argv directly and discards the recording. Never put prompt text in argv.
-    const options = { cwd, env: { ...environment(client), ...extra }, detached: true };
+    const mark = randomUUID();
+    const options = { cwd, env: { ...environment(client), ...extra, [MARK]: mark }, detached: true };
     const [binary, before] = limits && process.platform === "darwin" ? ["/usr/bin/sandbox-exec", ["-p", limits, client.binary]] : [client.binary, []];
     const child = terminal
       ? spawn("/usr/bin/script", ["-q", "/dev/null", client.binary, ...args], {
@@ -108,7 +110,7 @@ export async function execute({
           stdio: ["ignore", "pipe", "pipe"],
         })
       : spawn(binary, [...before, ...args], options);
-    const family = child.pid ? new Family(child.pid) : undefined;
+    const family = child.pid ? new Family(child.pid, mark) : undefined;
     const output: Output = { code: null, stdout: "", stderr: "", stopped: false };
     let force: NodeJS.Timeout | undefined;
     let drain: NodeJS.Timeout | undefined;

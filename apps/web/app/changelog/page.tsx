@@ -30,6 +30,19 @@ export default function Changelog() {
                 <Link href="/docs/mac#access">with your own tools and rules</Link>. An answer lists the files that
                 changed, and <strong>Undo</strong> puts them back, with or without Git.
               </p>
+              <ul>
+                <li>
+                  Agents you ask by voice keep to the same choice, and you can undo what they change too. Allow it for
+                  a project before you ask them about its files.
+                </li>
+                <li>Two agents never change the same project at once, by voice or in a typed chat.</li>
+                <li>
+                  An agent that uses your Mac asks before more buttons: wherever a form is filled in or something has
+                  a price. The question also names what it chose for you, such as who can see a post.
+                </li>
+                <li>What an agent leaves running in the background ends when you stop it.</li>
+                <li>Rules from private threads stay private when you correct them, and don’t reach the voice.</li>
+              </ul>
               <h2>Set up your agents with one click</h2>
               <p>
                 <strong>Set up</strong> in Connections installs Codex or Claude Code with the provider’s own
@@ -85,6 +98,73 @@ export default function Changelog() {
                 <li>
                   <code>ctxfile connect</code> asks once whether the agents you connect may see the chats you
                   already had about the project.
+                </li>
+              </ul>
+              <h2>Closer guard over your projects and data</h2>
+              <ul>
+                <li>
+                  A project you open can no longer have its own program started in place of ctxfile, Git, a client or
+                  your browser. If your clients start ctxfile with <code>npx</code>, run{" "}
+                  <code>ctxfile connect</code> for them again. For Claude Code, run{" "}
+                  <code>claude mcp remove ctxfile</code> first.
+                </li>
+                <li>
+                  Snapshots leave out everything Git ignores, also by a <code>.gitignore</code> in a subfolder or in the
+                  repository around your folder, and more
+                  secrets are recognized: in JSON, under names like <code>DB_PASSWORD</code>, in addresses, and keys of
+                  Stripe, Google, GitLab and npm.
+                </li>
+                <li>
+                  Approving imported memories and sharing a private thread again now ask you in the terminal, so an
+                  agent can&apos;t do it. The dashboard works as before.
+                </li>
+                <li>
+                  When a save into a private thread doesn&apos;t say which chat it is from, ctxfile keeps the chats back
+                  that it can be, and tells you.
+                </li>
+                <li>
+                  <code>~/.ctxfile</code> is open to your user only, and the dashboard&apos;s token no longer shows up in
+                  the list of running programs.
+                </li>
+                <li>
+                  ctxfile keeps the newest 20 snapshots of a project instead of all, and deletes them when you remove a
+                  session, make a thread private or turn off a tool&apos;s chats.
+                </li>
+                <li>
+                  <code>ctxfile init</code> and <code>ctxfile hooks install</code> leave a file alone when they
+                  can&apos;t tell which part is theirs, or when a hook isn&apos;t a shell script.
+                </li>
+              </ul>
+            </div>
+          </article>
+
+          <article className="log-entry">
+            <span className="log-date">Next</span>
+            <div className="log-body">
+              <span className="log-tag">Next relay release</span>
+              <h2>Whoever you share with can add, and not take away</h2>
+              <p>
+                Update your relay if you share threads with <code>read+ingest</code> or connect chat apps to it.
+              </p>
+              <ul>
+                <li>
+                  Somebody you gave a thread to could overwrite what you had saved there, also on your own
+                  computer. Now they can only add to it and change their own saves.
+                </li>
+                <li>
+                  A chat app gets <a href="/docs/sync">a token of its own</a> that can&apos;t open, share or delete
+                  the vault. Older tokens keep all rights, so replace those you gave to an app.
+                </li>
+                <li>
+                  <code>ctxfile vault create</code> and <code>join</code> no longer replace the token of another
+                  vault on this computer.
+                </li>
+                <li>
+                  One vault can&apos;t fill the relay&apos;s disk any more, and a thread whose record is damaged
+                  counts as private.
+                </li>
+                <li>
+                  Sharing between organizations proves who asks for one exact grant. Update both relays together.
                 </li>
               </ul>
             </div>

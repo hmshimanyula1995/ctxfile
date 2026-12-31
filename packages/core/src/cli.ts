@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { existsSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -26,6 +25,7 @@ import {
   enrollApprovalKey,
   fetchApproverKeyIds,
   fetchVaultMeta,
+  isReadableOnTheWay,
   joinVault,
   loadVaultConfig,
   openVaultSync,
@@ -37,14 +37,16 @@ import { ACCESS_USAGE, explainRetiredCommand, runAllow, runCleanup, runSessions 
 import { allowVault, serveAsks, settingsAllowed } from "./permissions.js";
 import { UserError } from "./user-error.js";
 import { formatThread, MEMORY_USAGE, runIngestImport, runMemory } from "./cli-memory.js";
-import { runTasks, TASKS_USAGE } from "./cli-tasks.js";
+import { confirmOnTerminal, runTasks, TASKS_USAGE } from "./cli-tasks.js";
+import { singleLine } from "./tasks.js";
 import { runDemo, type DemoCall } from "./cli-demo.js";
 import { forgetConsent, pauseCapture, remainingPause, resumeCapture, setConsent } from "./switches.js";
 import { runExport } from "./cli-export.js";
 import { CONNECT_USAGE, runConnect } from "./cli-connect.js";
 import { ASK_USAGE, runAsk } from "./cli-ask.js";
 import { runSwitch, SWITCH_USAGE } from "./cli-switch.js";
-import { generateToken } from "./ui/security.js";
+import { openBrowser } from "./ui/open-browser.js";
+import { createOneTimeLink, generateToken } from "./ui/security.js";
 import { createUiServer, DEFAULT_UI_PORT, listenOnAvailablePort } from "./ui/server.js";
 import { VERSION } from "./version.js";
 
@@ -121,7 +123,7 @@ pause / resume:
 threads:
   (no subcommand)   List this project's threads: durable work identities that
                     sessions from any client surface attach to and resume from
-  private <id>      Exclude a thread from auto-capture ('--off' to include again)
+  private <id>      Exclude a thread from auto-capture ('--off' shares it again; asks to confirm)
 
 vault (the encrypted Sync vault on a relay; passphrase via CTXFILE_VAULT_PASSPHRASE):
   create            --relay <url> --name <n> [--mode standard|strict]
@@ -249,12 +251,14 @@ async function runUi(args: CliArgs): Promise<void> {
   const config = loadConfig({ root: args.root, configPath: args.configPath });
   const runtime = createRuntime(config);
   const token = generateToken();
+  const link = createOneTimeLink();
   const staticDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "ui-dist");
   const server = createUiServer({
     config,
     service: runtime.service,
     stores: runtime.stores,
     token,
+    link,
     staticDir: existsSync(staticDir) ? staticDir : undefined,
     memory: runtime.ingest?.memory ?? null,
     // Tasks and handoff counters: the same SQLite file the MCP server writes.
@@ -265,22 +269,8 @@ async function runUi(args: CliArgs): Promise<void> {
   const url = `http://127.0.0.1:${port}/#token=${token}`;
   console.error(`ctxfile ui v${VERSION} serving ${config.root}`);
   console.error(`  ${url}`);
-  if (!args.noOpen) openBrowser(url);
-}
-
-/** Best-effort browser launch; failure is not an error (the URL is printed either way). */
-function openBrowser(url: string): void {
-  const [cmd, cmdArgs] =
-    process.platform === "darwin"
-      ? ["open", [url]]
-      : process.platform === "win32"
-        ? ["cmd", ["/c", "start", "", url]]
-        : ["xdg-open", [url]];
-  try {
-    spawn(cmd, cmdArgs as string[], { stdio: "ignore", detached: true }).unref();
-  } catch {
-    /* best-effort */
-  }
+  // Everyone on this computer can see what a program is started with, so the token isn't in there.
+  if (!args.noOpen) openBrowser(`http://127.0.0.1:${port}/open/${link.code}`, config.root);
 }
 
 /** The HTTP door: same engine and tools as stdio, served over Streamable
@@ -511,6 +501,16 @@ async function requireRecoveryCode(): Promise<string> {
   throw new Error("set CTXFILE_VAULT_RECOVERY_CODE (or run interactively) to provide the recovery code");
 }
 
+function warnIfReadable(relayUrl: string): void {
+  if (!isReadableOnTheWay(relayUrl)) return;
+  console.error("ctxfile: warning: this address starts with http://, so whoever is on the way there can read the token, which opens the vault. Use https, or a private tunnel.");
+}
+
+function warnIfElsewhere(savedAt: string): void {
+  if (savedAt === DEFAULT_VAULT_CONFIG_PATH) return;
+  console.error(`ctxfile: another vault was set up on this computer in the meantime, and ctxfile uses that one. The token of this one is in ${savedAt}. To use it, move ${DEFAULT_VAULT_CONFIG_PATH} to a safe place and put that file there`);
+}
+
 /** The Sync vault client: create/join a vault on a relay, then `ctxfile sync`
     moves this project's sessions and threads through it, encrypted before
     upload. */
@@ -520,7 +520,8 @@ async function runVault(argv: string[]): Promise<void> {
   if (sub === "create") {
     if (!args.relay || !args.name) throw new Error("vault create requires --relay <url> and --name <name>");
     const passphrase = requireVaultPassphrase();
-    const { config, recoveryCode } = await createVault({
+    warnIfReadable(args.relay);
+    const { config, recoveryCode, savedAt } = await createVault({
       relayUrl: args.relay,
       name: args.name,
       mode: args.mode ?? "standard",
@@ -528,8 +529,13 @@ async function runVault(argv: string[]): Promise<void> {
       invite: process.env.CTXFILE_VAULT_INVITE?.trim(),
     });
     console.error(`ctxfile: vault "${config.name}" created (${config.mode}) at ${config.relayUrl}`);
-    console.error(`  config: ${DEFAULT_VAULT_CONFIG_PATH} (mode 600; the token inside is a secret)`);
-    console.error(`  MCP connector for chat apps: ${config.relayUrl.replace(/\/+$/, "")}/mcp (bearer: the vault token)`);
+    console.error(`  config: ${savedAt} (mode 600; the token inside is a secret)`);
+    warnIfElsewhere(savedAt);
+    if (config.mode === "standard") {
+      console.error(`  chat apps connect to ${config.relayUrl.replace(/\/+$/, "")}/mcp with a token of their own, which the relay's operator makes:`);
+      console.error(`    ctxfile-relay tokens create --vault ${config.vaultId} --name <app> --for app`);
+      console.error("  Never give an app the token in that file: it can also delete the vault.");
+    }
     console.error("");
     console.error("  RECOVERY CODE (shown once, write it down; a lost passphrase without it");
     console.error("  cannot be reset, and we mean that):");
@@ -541,6 +547,7 @@ async function runVault(argv: string[]): Promise<void> {
   if (sub === "join") {
     if (!args.relay || !args.token) throw new Error("vault join requires --relay <url> and --token <vault-token>");
     const passphrase = requireVaultPassphrase();
+    warnIfReadable(args.relay);
     const config = await joinVault({ relayUrl: args.relay, token: args.token, passphrase });
     console.error(`ctxfile: joined vault "${config.name}" (${config.mode}); config at ${DEFAULT_VAULT_CONFIG_PATH}`);
     console.error("  Next: ctxfile sync");
@@ -558,9 +565,10 @@ async function runVault(argv: string[]): Promise<void> {
     }
     const recoveryCode = await requireRecoveryCode();
     const newPassphrase = requireVaultPassphrase();
-    const { config, recoveryCode: rotated } = await recoverVault({ relayUrl, token, recoveryCode, newPassphrase });
+    const { config, recoveryCode: rotated, savedAt } = await recoverVault({ relayUrl, token, recoveryCode, newPassphrase });
     console.error(`ctxfile: passphrase reset for vault "${config.name}" at ${config.relayUrl}`);
     console.error("  The old passphrase no longer unlocks the vault; the new one is CTXFILE_VAULT_PASSPHRASE.");
+    warnIfElsewhere(savedAt);
     console.error("");
     console.error("  NEW RECOVERY CODE (the previous code is now invalid; write this down):");
     console.error(`    ${rotated}`);
@@ -648,6 +656,11 @@ async function runSync(argv: string[]): Promise<void> {
         `ctxfile: ${result.tooLarge} record${result.tooLarge === 1 ? "" : "s"} stayed on this computer because this relay doesn't take ${result.tooLarge === 1 ? "one" : "any"} that large (a newer @ctxfile/relay takes every saved conversation)`
       );
     }
+    if (result.noRoom !== undefined) {
+      console.error(
+        `ctxfile: ${result.noRoom} record${result.noRoom === 1 ? "" : "s"} stayed on this computer because the vault is full. Its operator can give it more room with CTXFILE_RELAY_MAX_VAULT_MB`
+      );
+    }
   } finally {
     store.close();
   }
@@ -655,7 +668,7 @@ async function runSync(argv: string[]): Promise<void> {
 
 /** Threads are the durable identities sessions attach to; this is the
     read-side visibility for them, like `ingest list` is for sessions. */
-function runThreads(argv: string[]): void {
+async function runThreads(argv: string[]): Promise<void> {
   if (argv[0] === "private") {
     const id = Number(argv[1]);
     if (!Number.isInteger(id) || id < 1) throw new Error("threads private requires a numeric id from 'ctxfile threads'");
@@ -664,6 +677,15 @@ function runThreads(argv: string[]): void {
     const config = loadConfig({ root: args.root, configPath: args.configPath });
     const store = new IngestStore(path.join(config.cacheDir, "ingest.db"));
     try {
+      const thread = store.listThreads(config.root).find((one) => one.id === id);
+      if (off && thread?.private && !(await confirmOnTerminal(`Share "${singleLine(thread.title)}" again, with every agent, your vault, and all that was saved in the meantime?`))) {
+        console.error(`ctxfile: thread #${id} stays private`);
+        return;
+      }
+      if (off && thread && !thread.private) {
+        console.error(`ctxfile: thread #${id} is public already, as far as this computer knows. If another one made it private, run ctxfile sync first`);
+        return;
+      }
       const changed = store.setThreadPrivate(config.root, id, !off);
       console.error(
         changed
@@ -803,7 +825,7 @@ async function main(): Promise<void> {
     return;
   }
   if (argv[0] === "ingest" && argv[1] === "import") {
-    runIngestImport(argv.slice(2));
+    await runIngestImport(argv.slice(2));
     return;
   }
   if (argv[0] === "ingest") {
@@ -811,7 +833,7 @@ async function main(): Promise<void> {
     return;
   }
   if (argv[0] === "memory") {
-    runMemory(argv.slice(1));
+    await runMemory(argv.slice(1));
     return;
   }
   if (argv[0] === "init") {
@@ -823,7 +845,7 @@ async function main(): Promise<void> {
     return;
   }
   if (argv[0] === "threads") {
-    runThreads(argv.slice(1));
+    await runThreads(argv.slice(1));
     return;
   }
   if (argv[0] === "connect") {

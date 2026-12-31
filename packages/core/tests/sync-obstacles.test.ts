@@ -5,8 +5,8 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ingestInputSchema } from "../src/ingest.js";
 import { IngestStore } from "../src/storage/ingest-store.js";
-import { RecordTooLargeError, SyncClient } from "../src/sync/client.js";
-import { decryptBlob, deriveBlobId } from "../src/sync/crypto.js";
+import { RecordTooLargeError, RelayBusyError, SyncClient, VaultFullError } from "../src/sync/client.js";
+import { decryptBlob, deriveBlobId, encryptBlob } from "../src/sync/crypto.js";
 import { HttpRelayStore } from "../src/sync/http-relay.js";
 import { TestRelay } from "./support/relay.js";
 
@@ -53,6 +53,35 @@ describe("a record in the vault that can't be read", () => {
     expect(relay.gets).toBe(before);
   });
 
+  it("is fetched only once also when just something in it is missing", async () => {
+    save("a");
+    await sync();
+    const id = await deriveBlobId(key, "session:claude:broken");
+    const data = await encryptBlob(key, new TextEncoder().encode(JSON.stringify({ kind: "session", harness: "claude" })), id);
+    relay.blobs.set(id, { meta: { id, version: 9_000, deleted: false }, data });
+    expect(await sync()).toMatchObject({ unreadable: 1, applied: 0 });
+    const before = relay.gets;
+    expect(await sync()).toEqual({ pushed: 0, applied: 0, conflicts: 0 });
+    expect(relay.gets).toBe(before);
+  });
+
+  it("doesn't keep the others out, whatever is missing in it or of the wrong kind", async () => {
+    const put = async (naturalId: string, payload: object) => {
+      const id = await deriveBlobId(key, naturalId);
+      relay.blobs.set(id, { meta: { id, version: 5_000, deleted: false }, data: await encryptBlob(key, new TextEncoder().encode(JSON.stringify(payload)), id) });
+    };
+    const session = { kind: "session", harness: "claude", summary: "s", ingested_at: 5_000, updated_at: 5_000 };
+    await put("session:claude:bare", { ...session, session_id: "bare" });
+    await put("session:claude:odd", { ...session, session_id: "odd", thread_title: "Bare", key_decisions: "none", handoff: "yes", state: 7, revision: null });
+    await put("session:claude:whose", { ...session, session_id: "whose", thread_title: 5 });
+    await put("thread:bare", { kind: "thread", title: "Bare", created_at: 5_000, last_active: 5_000 });
+    await put("memory:m", { kind: "memory", memory_id: "m", category: "fact", text: "Tabs.", created_at: 5_000, updated_at: 5_000 });
+    expect(await sync()).toMatchObject({ applied: 4, unreadable: 1 });
+    expect(store.list(root).map(({ sessionId, threadTitle }) => [sessionId, threadTitle]).sort()).toEqual([["bare", null], ["odd", "Bare"]]);
+    expect(store.listThreads(root)).toMatchObject([{ title: "Bare", status: "active", tags: [] }]);
+    expect(store.memory.list(root).map(({ text, status }) => [text, status])).toEqual([["Tabs.", "pending"]]);
+  });
+
   it("is replaced where this computer has it too", async () => {
     save("a");
     await sync();
@@ -96,6 +125,87 @@ describe("a record that the relay finds too large", () => {
     await expect(put(async () => new Response("{}", { status: 413 }), 10)).rejects.toBeInstanceOf(RecordTooLargeError);
     await expect(put(cutOff, 500_000)).rejects.toBeInstanceOf(RecordTooLargeError);
     await expect(put(cutOff, 10)).rejects.toThrow("fetch failed");
+  });
+});
+
+describe("a full vault", () => {
+  it("gets to the deletion that makes room, also when the relay counts what it refuses", async () => {
+    save("old", "Old");
+    await sync();
+    const names = Array.from({ length: 9 }, (_, n) => `new-${n}`);
+    for (const name of names) save(name, name);
+    store.remove(root, store.list(root).find(({ sessionId }) => sessionId === "old")!.id);
+    const old = await deriveBlobId(key, "session:claude:old");
+    const asked: string[] = [];
+    let isFull = true;
+    let allowance = 4;
+    const refill = vi.fn(async (_ms: number) => void (allowance = 4));
+    relay.beforePut = (id) => {
+      if (allowance-- <= 0) throw new RelayBusyError("429", () => refill(1));
+      asked.push(id);
+      if (id === old) isFull = false;
+      if (isFull) throw new VaultFullError("this vault is full");
+    };
+    expect(await sync()).toEqual({ pushed: 19, applied: 0, conflicts: 0 });
+    // Nothing goes out more often than before and after there was room.
+    for (const id of new Set(asked)) expect(asked.filter((one) => one === id).length).toBeLessThanOrEqual(2);
+    expect(refill.mock.calls.length).toBeLessThan(10);
+  });
+
+  it("keeps a new thread's sessions here until the vault has the thread", async () => {
+    save("first", "New");
+    save("other", "Work");
+    store.tasks.freezeThread(root, "New", true, { now: 1_500, via: "cli" });
+    const [thread, session] = [await deriveBlobId(key, "thread:new"), await deriveBlobId(key, "session:claude:first")];
+    relay.beforePut = (id) => {
+      if (id === thread) throw new VaultFullError("this vault is full");
+    };
+    expect(await sync()).toEqual({ pushed: 2, applied: 0, conflicts: 0, noRoom: 3 });
+    expect([relay.blobs.has(thread), relay.blobs.has(session)]).toEqual([false, false]);
+    relay.beforePut = () => undefined;
+    expect(await sync()).toEqual({ pushed: 3, applied: 0, conflicts: 0 });
+    expect([relay.blobs.has(thread), relay.blobs.has(session)]).toEqual([true, true]);
+  });
+
+  it("gets no session of a thread that began while the threads went out, before that thread", async () => {
+    save("first");
+    let isNew = true;
+    relay.beforePut = () => {
+      if (isNew) save("late", "Late");
+      isNew = false;
+    };
+    await sync();
+    const [thread, session] = [await deriveBlobId(key, "thread:late"), await deriveBlobId(key, "session:claude:late")];
+    expect([relay.blobs.has(thread), relay.blobs.has(session)]).toEqual([false, false]);
+    await sync();
+    expect([relay.blobs.has(thread), relay.blobs.has(session)]).toEqual([true, true]);
+  });
+
+  it("isn't blamed for a record that was made shorter in the meantime, and went out", async () => {
+    save("a");
+    save("b");
+    const [large, last] = [await deriveBlobId(key, "session:claude:a"), await deriveBlobId(key, "session:claude:b")];
+    let isLong = true;
+    let isBusy = true;
+    relay.beforePut = (id) => {
+      if (id === large && isLong) throw new RecordTooLargeError();
+      if (id !== last || !isBusy) return;
+      isBusy = false;
+      throw new RelayBusyError("429", async () => {
+        isLong = false;
+        store.ingest(root, ingestInputSchema.parse({ ctxfile_ingest_schema: "2", source: { harness: "claude" }, session: { session_id: "a", summary: "short", thread: "Work" } }), 2_000);
+      });
+    };
+    expect(await sync()).not.toHaveProperty("tooLarge");
+    expect(await readable("session:claude:a")).toBe(true);
+  });
+
+  it("says how much stays here when nothing can make room", async () => {
+    for (const id of ["a", "b"]) save(id);
+    relay.beforePut = () => {
+      throw new VaultFullError("this vault is full");
+    };
+    expect(await sync()).toEqual({ pushed: 0, applied: 0, conflicts: 0, noRoom: 3 });
   });
 });
 

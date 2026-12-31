@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, constants, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { SyncClient } from "./client.js";
@@ -17,6 +17,8 @@ import {
 import { HttpRelayStore } from "./http-relay.js";
 import { refusalOf } from "./refusal.js";
 import type { IngestStore } from "../storage/ingest-store.js";
+import { singleLine } from "../tasks.js";
+import { UserError } from "../user-error.js";
 
 /**
  * The vault client (M2/M3 seam): create or join a vault on a relay, unlock it
@@ -52,7 +54,7 @@ export interface VaultMeta {
 
 const LIMITED_TOKEN =
   "this token was made for limited use, and only a token with full access can open the vault; " +
-  "the relay's operator makes one with 'ctxfile-relay tokens create' without --scopes";
+  "the relay's operator makes one with 'ctxfile-relay tokens create --for device'";
 
 /** Minimum vault passphrase length. Raised past a throwaway value because the
     KDF salt and parameters are stored as vault metadata: a weak passphrase is
@@ -85,6 +87,68 @@ export function saveVaultConfig(config: VaultConfig, configPath = DEFAULT_VAULT_
   // The token opens the vault: nobody else may read it, not even before the
   // file is in place. A link stays, and what it points to is replaced.
   writePrivately(existsSync(configPath) ? realpathSync(configPath) : configPath, config);
+}
+
+/** That file holds the only token this computer has for its vault, and nobody can show it again. */
+function assertNotAnother(configPath: string, vaultId?: string): void {
+  if (!existsSync(configPath)) return;
+  const known = loadVaultConfig(configPath);
+  if (known && known.vaultId === vaultId) return;
+  throw new UserError(
+    `this computer already has ${known ? `the vault "${singleLine(known.name)}" at ${singleLine(known.relayUrl)}` : "a vault"}, and only ${configPath} holds its token. ` +
+      "Move that file to a safe place first, then run this again. Moved back, it opens the old vault"
+  );
+}
+
+/** Keeps what opens a vault, and says where. Another command can have set up another vault since it was looked for:
+    then that one stays, and this one gets a file of its own, so that no token is lost. */
+function keepVault(config: VaultConfig, configPath = DEFAULT_VAULT_CONFIG_PATH): string {
+  mkdirSync(path.dirname(configPath), { recursive: true });
+  const beside = `${configPath}.${config.vaultId.replace(/[^\w-]/g, "")}`;
+  for (const place of [configPath, beside, `${beside}.${randomBytes(4).toString("hex")}`]) {
+    if (existsSync(place) && loadVaultConfig(place)?.vaultId === config.vaultId && place === configPath) {
+      saveVaultConfig(config, place);
+      return place;
+    }
+    if (placeNew(place, config)) return place;
+  }
+  throw new Error(`the token of the vault could not be saved next to ${configPath}`);
+}
+
+/** Writes a file that isn't there yet. False when there is one: unlike a move, this never replaces it. */
+function placeNew(target: string, content: object): boolean {
+  const draft = `${target}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    writeFileSync(draft, `${JSON.stringify(content, null, 2)}\n`, { mode: 0o600, flag: "wx" });
+    try {
+      linkSync(draft, target);
+    } catch {
+      if (isTaken(target)) return false;
+      // A disk without second names for files.
+      copyFileSync(draft, target, constants.COPYFILE_EXCL);
+      chmodSync(target, 0o600);
+    }
+    return true;
+  } finally {
+    rmSync(draft, { force: true });
+  }
+}
+
+/** Also by a link that leads nowhere. */
+function isTaken(file: string): boolean {
+  try {
+    lstatSync(file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Whether what is sent there can be read on the way: plain http to another computer. */
+export function isReadableOnTheWay(relayUrl: string): boolean {
+  if (!URL.canParse(relayUrl)) return false;
+  const { protocol, hostname } = new URL(relayUrl);
+  return protocol === "http:" && !(hostname === "localhost" || hostname === "[::1]" || /^127(\.\d+){3}$/.test(hostname));
 }
 
 function writePrivately(target: string, content: object): void {
@@ -185,15 +249,24 @@ export interface CreateVaultOptions {
   fetchImpl?: typeof fetch;
 }
 
+export interface OpenedVault {
+  config: VaultConfig;
+  /** Shown once. The relay can't tell it, so whoever asked for the vault has to get it whatever else happened. */
+  recoveryCode: string;
+  /** Another file than usual when another vault was set up on this computer in the meantime. */
+  savedAt: string;
+}
+
 /** Creates a vault. With an invite, a run that broke off is finished by the
     next one: the relay then puts a new vault in place of the one nobody used. */
-export async function createVault(options: CreateVaultOptions): Promise<{ config: VaultConfig; recoveryCode: string }> {
+export async function createVault(options: CreateVaultOptions): Promise<OpenedVault> {
   assertPassphraseStrength(options.passphrase);
+  assertNotAnother(options.configPath ?? DEFAULT_VAULT_CONFIG_PATH);
   if (!options.invite) return requestVault(options);
   return asOneRequest(options.configPath ?? DEFAULT_VAULT_CONFIG_PATH, options.relayUrl, (requestId) => requestVault(options, requestId));
 }
 
-async function requestVault(options: CreateVaultOptions, requestId?: string): Promise<{ config: VaultConfig; recoveryCode: string }> {
+async function requestVault(options: CreateVaultOptions, requestId?: string): Promise<OpenedVault> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const salt = await generateSalt();
   // Buffer is a Uint8Array; copy into a plain one for libsodium friendliness.
@@ -236,8 +309,7 @@ async function requestVault(options: CreateVaultOptions, requestId?: string): Pr
     mode: options.mode,
     token: created.token,
   };
-  saveVaultConfig(config, options.configPath);
-  return { config, recoveryCode };
+  return { config, recoveryCode, savedAt: keepVault(config, options.configPath) };
 }
 
 export interface JoinVaultOptions {
@@ -253,6 +325,7 @@ export interface JoinVaultOptions {
 export async function joinVault(options: JoinVaultOptions): Promise<VaultConfig> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const meta = await fetchVaultMeta(fetchImpl, options.relayUrl, options.token);
+  assertNotAnother(options.configPath ?? DEFAULT_VAULT_CONFIG_PATH, meta.vault_id);
   // Unwrapping proves the passphrase before we persist anything.
   await unlockWithMeta(meta, options.passphrase);
   const config: VaultConfig = {
@@ -262,7 +335,9 @@ export async function joinVault(options: JoinVaultOptions): Promise<VaultConfig>
     mode: meta.mode,
     token: options.token,
   };
-  saveVaultConfig(config, options.configPath);
+  const configPath = options.configPath ?? DEFAULT_VAULT_CONFIG_PATH;
+  const savedAt = keepVault(config, configPath);
+  if (savedAt !== configPath) throw new UserError(`another vault was set up on this computer in the meantime, so the token of this one is in ${savedAt}`);
   return config;
 }
 
@@ -280,10 +355,11 @@ export interface RecoverVaultOptions {
     and a freshly rotated recovery code — nothing is re-encrypted. Requires a
     device token (the recovery code replaces the passphrase factor, not the
     device factor). Returns the new recovery code; the old one stops working. */
-export async function recoverVault(options: RecoverVaultOptions): Promise<{ config: VaultConfig; recoveryCode: string }> {
+export async function recoverVault(options: RecoverVaultOptions): Promise<OpenedVault> {
   assertPassphraseStrength(options.newPassphrase);
   const fetchImpl = options.fetchImpl ?? fetch;
   const meta = await fetchVaultMeta(fetchImpl, options.relayUrl, options.token);
+  assertNotAnother(options.configPath ?? DEFAULT_VAULT_CONFIG_PATH, meta.vault_id);
   if (!meta.wrapped_recovery_b64) throw new Error(LIMITED_TOKEN);
   const salt = await fromBase64(meta.salt_b64);
   const kdf: KdfParams | undefined = meta.kdf ? { opsLimit: meta.kdf.ops_limit, memLimit: meta.kdf.mem_limit } : undefined;
@@ -320,8 +396,7 @@ export async function recoverVault(options: RecoverVaultOptions): Promise<{ conf
       mode: meta.mode,
       token: options.token,
     };
-    saveVaultConfig(config, options.configPath);
-    return { config, recoveryCode: newRecovery };
+    return { config, recoveryCode: newRecovery, savedAt: keepVault(config, options.configPath) };
   } finally {
     await zeroKey(dataKey);
   }

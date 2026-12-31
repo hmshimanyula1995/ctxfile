@@ -1,13 +1,12 @@
 import { createHash } from "node:crypto";
-import { mkdirSync } from "node:fs";
 import path from "node:path";
-import Database from "better-sqlite3";
+import type Database from "better-sqlite3";
 import type { IngestArtifact, IngestDoor, IngestedSession, IngestInput, ThreadSummary } from "../ingest.js";
-import { ingestSessionId } from "../ingest.js";
+import { ingestSessionId, isUnnamed, type UnnamedSave } from "../ingest.js";
 import { MEMORY_SCHEMA_VERSION } from "../memory.js";
 import { redactContent } from "../redact.js";
 import { UserError } from "../user-error.js";
-import type { LocalBlobSource, SyncEntry } from "../sync/client.js";
+import { DAMAGED, type LocalBlobSource, type SyncEntry } from "../sync/client.js";
 import {
   parseSyncPayload,
   threadNameOf,
@@ -17,7 +16,8 @@ import {
   type SyncPayload,
   type ThreadSyncPayload,
 } from "../sync/payload.js";
-import { setUp } from "./database.js";
+import { forgetSnapshots } from "./cache.js";
+import { openDatabase, setUp } from "./database.js";
 import { MemoryStore, type MemoryImportResult } from "./memory-store.js";
 import type { TaskRecord } from "../tasks.js";
 import { TaskStore } from "./task-store.js";
@@ -269,6 +269,9 @@ function ownSessionId(sessionId: string, thread: string): string {
 
 const BY_TITLE = "WHERE root = ? AND folded(title) = folded(?) ORDER BY deleted, private DESC, id";
 
+/** How the paths of all folders in a project begin. */
+const below = (root: string): string => (root.endsWith(path.sep) ? root : root + path.sep);
+
 export class IngestStore {
   private readonly db: Database.Database;
   /** Imported memory, same database file (one connection, one WAL). */
@@ -276,9 +279,8 @@ export class IngestStore {
   /** Cross-agent tasks, same database file. */
   readonly tasks: TaskStore;
 
-  constructor(dbPath: string) {
-    mkdirSync(path.dirname(dbPath), { recursive: true });
-    this.db = new Database(dbPath);
+  constructor(private readonly dbPath: string) {
+    this.db = openDatabase(dbPath);
     try {
       this.db.pragma("journal_mode = WAL");
       // Several MCP processes (one per harness) can share this file; a writer
@@ -327,6 +329,7 @@ export class IngestStore {
       for (const { id } of others) {
         this.db.prepare("UPDATE ingest_sessions SET thread_id = ? WHERE thread_id = ?").run(kept.id, id);
         this.db.prepare("UPDATE thread_events SET thread_id = ? WHERE thread_id = ?").run(kept.id, id);
+        this.db.prepare("UPDATE OR IGNORE removed_saves SET thread_id = ? WHERE thread_id = ?").run(kept.id, id);
         this.db.prepare("UPDATE memories SET thread_id = ? WHERE thread_id = ?").run(kept.id, id);
         this.db.prepare("UPDATE merged_threads SET thread_id = ? WHERE thread_id = ?").run(kept.id, id);
         this.db.prepare("INSERT INTO merged_threads (id, root, title, thread_id) SELECT id, root, title, ? FROM threads WHERE id = ?").run(kept.id, id);
@@ -348,6 +351,7 @@ export class IngestStore {
   /** Idempotent v2 migration: column-presence checks, never version guesses,
       so a v1 database upgrades in place and a v2 one is untouched. */
   private migrate(): void {
+    const hadTimes = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'unnamed_saves'").get() !== undefined;
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS ingest_sessions (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -458,6 +462,18 @@ export class IngestStore {
         title TEXT NOT NULL,
         thread_id INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS unnamed_saves (
+        session INTEGER NOT NULL,
+        at INTEGER NOT NULL,
+        PRIMARY KEY (session, at)
+      );
+      CREATE TABLE IF NOT EXISTS removed_saves (
+        harness TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        thread_id INTEGER NOT NULL,
+        at INTEGER NOT NULL,
+        PRIMARY KEY (harness, session_id, thread_id, at)
+      );
       CREATE TABLE IF NOT EXISTS sync_skipped (
         blob_id TEXT PRIMARY KEY,
         version INTEGER NOT NULL,
@@ -470,7 +486,16 @@ export class IngestStore {
         PRIMARY KEY (root, blob_id)
       );
     `);
+    if (!hadTimes) this.recallTimes();
     this.db.exec("PRAGMA user_version = 5;");
+  }
+
+  /** Earlier versions kept the times of saves only with their old texts. */
+  private recallTimes(): void {
+    const rows = this.db.prepare("SELECT id, session_id, history FROM ingest_sessions WHERE session_id LIKE 'sha-%' AND history != '[]'").all() as (Pick<Row, "id" | "session_id"> & { history: string })[];
+    for (const { id, session_id, history } of rows) {
+      for (const at of parseHistory(history).map(({ updatedAt }) => Date.parse(updatedAt))) if (!Number.isNaN(at)) this.noteUnnamed(id, session_id, at);
+    }
   }
 
   /** For the handoff counters: a thread was resumed by `harness`. Records which
@@ -653,7 +678,10 @@ export class IngestStore {
       user_directives ride along as pending project-scope instruction memory.
       An automatic save that has to do with a private thread throws. */
   ingest(root: string, input: IngestInput, now = Date.now(), door: IngestDoor = "ingest_context"): IngestResult {
-    return this.db.transaction(() => this.save(root, input, now, door)).immediate();
+    const result = this.db.transaction(() => this.save(root, input, now, door)).immediate();
+    // It can have been in a public thread before, and its chat in a snapshot.
+    if (result.threadTitle && this.threadIsPrivate(root, result.threadTitle)) this.forgetSnapshots(root);
+    return result;
   }
 
   private save(root: string, input: IngestInput, now: number, door: IngestDoor): IngestResult {
@@ -764,6 +792,7 @@ export class IngestStore {
           JSON.stringify(history.slice(0, HISTORY_CAP)),
           existing.id
         );
+      this.noteUnnamed(existing.id, sessionId, now);
       return {
         id: existing.id,
         sessionId,
@@ -806,6 +835,7 @@ export class IngestStore {
         now,
         now
       );
+    this.noteUnnamed(Number(info.lastInsertRowid), sessionId, now);
     return {
       id: Number(info.lastInsertRowid),
       sessionId,
@@ -814,6 +844,12 @@ export class IngestStore {
       threadId,
       threadTitle,
     };
+  }
+
+  /** Two chats that are saved with the very same words become one record. When each of them was saved is all that
+      tells which chats these were. */
+  private noteUnnamed(id: number, sessionId: string, at: number): void {
+    if (isUnnamed(sessionId)) this.db.prepare("INSERT OR IGNORE INTO unnamed_saves (session, at) VALUES (?, ?)").run(id, at);
   }
 
   /** Newest-first records for this project. */
@@ -836,14 +872,28 @@ export class IngestStore {
 
   /** The sessions in private threads, so that nobody shows them by another way. */
   privateSessionIds(root: string): string[] {
+    return [...new Set(this.privateSaves(root).map(({ session_id }) => session_id))];
+  }
+
+  /** The saves in private threads that don't say which chat they are from (see chatsOfUnnamedSaves). */
+  unnamedPrivateSaves(root: string): UnnamedSave[] {
+    return this.privateSaves(root).flatMap(({ session_id, harness, at }) => (isUnnamed(session_id) ? [{ harness, at }] : []));
+  }
+
+  /** What was ever saved into private threads, and when. A session that was removed still says that there was such a
+      chat, but not by the time it was removed. */
+  private privateSaves(root: string): { session_id: string; harness: string; at: number }[] {
     // Other tools count a chat in a folder of the project as one about the project, and so its own private threads count too.
-    const below = root.endsWith(path.sep) ? root : root + path.sep;
-    const rows = this.db
+    return this.db
       .prepare(
-        "SELECT DISTINCT s.session_id FROM ingest_sessions s JOIN threads t ON t.id = s.thread_id WHERE (s.root = ? OR substr(s.root, 1, length(?)) = ?) AND t.private = 1 ORDER BY s.session_id"
+        `WITH mine AS (SELECT id FROM threads WHERE (root = $root OR substr(root, 1, length($below)) = $below) AND private = 1)
+         SELECT session_id, harness, ingested_at AS at FROM ingest_sessions WHERE thread_id IN mine
+         UNION SELECT session_id, harness, updated_at FROM ingest_sessions WHERE thread_id IN mine AND deleted = 0
+         UNION SELECT s.session_id, s.harness, u.at FROM unnamed_saves u JOIN ingest_sessions s ON s.id = u.session WHERE s.thread_id IN mine
+         UNION SELECT session_id, harness, at FROM removed_saves WHERE thread_id IN mine
+         ORDER BY session_id, harness, at`
       )
-      .all(root, below, below) as { session_id: string }[];
-    return rows.map((row) => row.session_id);
+      .all({ root, below: below(root) }) as { session_id: string; harness: string; at: number }[];
   }
 
   /** All threads for this project, most recently active first. */
@@ -878,23 +928,31 @@ export class IngestStore {
     return row ? rowToSession(row) : null;
   }
 
-  /** Marks a thread private (excluded from auto-capture) or public again. */
+  /** Marks a thread private (excluded from auto-capture) or public again. One that is public stays as it is: to say so
+      once more would win over another computer where it was made private meanwhile. */
   setThreadPrivate(root: string, threadId: number, isPrivate: boolean, now = Date.now()): boolean {
     // Always advance last_active by at least one tick so the change carries a
     // newer clock and syncs (thread sync blobs are versioned by last_active
     // under LWW). MAX(last_active + 1, now) also moves forward when the stored
     // clock is already ahead of this device (skew after syncing from another).
-    return this.db
+    const changed = this.db
       .transaction(() => {
         const info = this.db
           .prepare(
-            "UPDATE threads SET private = ?, private_at = MAX(private_at + 1, ?), last_active = MAX(last_active + 1, ?) WHERE root = ? AND id = ? AND deleted = 0"
+            "UPDATE threads SET private = ?, private_at = MAX(private_at + 1, ?), last_active = MAX(last_active + 1, ?) WHERE root = ? AND id = ? AND deleted = 0 AND (private = 1 OR ? = 1)"
           )
-          .run(isPrivate ? 1 : 0, now, now, root, threadId);
+          .run(isPrivate ? 1 : 0, now, now, root, threadId, isPrivate ? 1 : 0);
         if (info.changes > 0 && !isPrivate) this.shareAgain(root, threadId);
         return info.changes > 0;
       })
       .immediate();
+    if (changed && isPrivate) this.forgetSnapshots(root);
+    return changed;
+  }
+
+  /** Snapshots still hold what was just taken out of this store. */
+  private forgetSnapshots(root: string): void {
+    if (this.dbPath !== ":memory:") forgetSnapshots(path.dirname(this.dbPath), root);
   }
 
   /** What the vault got no details of while the thread was private is newer now than what it has. */
@@ -925,7 +983,7 @@ export class IngestStore {
   /** Deletes one record by numeric id (as shown by `ctxfile ingest list`).
       A tombstone, not a hard delete, so the deletion syncs like any write. */
   remove(root: string, id: number, now = Date.now()): boolean {
-    return this.db
+    const removed = this.db
       .transaction(() => {
         const row = this.db.prepare("SELECT updated_at, other_at FROM ingest_sessions WHERE root = ? AND id = ? AND deleted = 0").get(root, id) as
           | Pick<Row, "updated_at" | "other_at">
@@ -933,18 +991,35 @@ export class IngestStore {
         if (!row) return false;
         if (row.other_at > 0) {
           // What the vault has under this id is another session. A tombstone would remove that one.
+          this.keepTraces(id);
           this.db.prepare("DELETE FROM ingest_sessions WHERE id = ?").run(id);
           return true;
         }
-        this.db.prepare("UPDATE ingest_sessions SET deleted = 1, updated_at = ? WHERE id = ?").run(clockAfter(row.updated_at, now, true), id);
         this.eraseText(id);
+        this.db.prepare("UPDATE ingest_sessions SET deleted = 1, updated_at = ? WHERE id = ?").run(clockAfter(row.updated_at, now, true), id);
         return true;
       })
       .immediate();
+    if (removed) this.forgetSnapshots(root);
+    return removed;
+  }
+
+  /** Which chats went into the thread of a session that is removed, and when. The same id can come back in another thread. */
+  private keepTraces(id: number): void {
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO removed_saves (harness, session_id, thread_id, at)
+         SELECT harness, session_id, thread_id, ingested_at FROM ingest_sessions WHERE id = $id AND thread_id IS NOT NULL
+         UNION SELECT harness, session_id, thread_id, updated_at FROM ingest_sessions WHERE id = $id AND thread_id IS NOT NULL AND deleted = 0
+         UNION SELECT s.harness, s.session_id, s.thread_id, u.at FROM unnamed_saves u JOIN ingest_sessions s ON s.id = u.session WHERE s.id = $id AND s.thread_id IS NOT NULL`
+      )
+      .run({ id });
+    this.db.prepare("DELETE FROM unnamed_saves WHERE session = ?").run(id);
   }
 
   /** Of a removed session only that it is removed stays, or its text would be back once its id is used again. */
   private eraseText(id: number): void {
+    this.keepTraces(id);
     this.db
       .prepare(
         `UPDATE ingest_sessions SET summary = '', key_decisions = '[]', files_touched = '[]', open_items = '[]', state = NULL,
@@ -1012,7 +1087,8 @@ export class IngestStore {
           onlyOver: row.moved_at,
         });
       } else {
-        entries.push({ naturalId, version: row.updated_at, deleted: false, payload: encode(payload) });
+        const within = row.thread_title === null ? {} : { within: `thread:${row.thread_title.toLowerCase()}` };
+        entries.push({ naturalId, version: row.updated_at, deleted: false, payload: encode(payload), ...within });
       }
     }
     // Of two threads with one place in the vault, the last one counts.
@@ -1064,17 +1140,19 @@ export class IngestStore {
       a decision made meanwhile in another process would be overwritten by
       what was read before it. */
   importSyncEntries(root: string, entries: SyncEntry[]): number {
+    let isTakenBack = false;
     const parsed = entries.flatMap(({ payload, blobId, version }) => {
       const value = parseSyncPayload(payload);
       return value ? [{ payload: value, blobId, version }] : [];
     });
-    return this.db
+    const changed = this.db
       .transaction(() => {
         // A private thread that was never here is none of this computer's business, whatever the vault still has of it.
         const unheard = new Set(
           parsed.flatMap(({ payload }) => (payload.kind === "thread" && payload.private === true && !this.findThread(root, payload.title) ? [payload.title.toLowerCase()] : []))
         );
         const incoming = parsed.filter(({ payload }) => !unheard.has(threadNameOf(payload)?.toLowerCase() ?? ""));
+        isTakenBack = incoming.some(({ payload }) => (payload.kind === "session" && payload.deleted) || (payload.kind === "thread" && payload.private === true));
         let applied = 0;
         // Threads first: a session's ensureThread would otherwise create a bare
         // thread, and its activity would count before what the thread itself says.
@@ -1095,6 +1173,8 @@ export class IngestStore {
         return applied;
       })
       .immediate();
+    if (changed > 0 && isTakenBack) this.forgetSnapshots(root);
+    return changed;
   }
 
   /** This store, adapted to the SyncClient contract for one root. */
@@ -1104,7 +1184,11 @@ export class IngestStore {
       apply: async (entries) => this.importSyncEntries(root, entries),
       classify: (payload) => {
         const kind = syncPayloadKind(payload);
-        return { known: kind !== null && (SYNC_PAYLOAD_KINDS as readonly string[]).includes(kind), kind };
+        if (kind === null || !(SYNC_PAYLOAD_KINDS as readonly string[]).includes(kind)) return { known: false, kind };
+        const value = parseSyncPayload(payload);
+        if (!value) return { known: false, kind: DAMAGED + kind };
+        const title = value.kind === "thread" ? null : threadNameOf(value);
+        return { known: true, kind, ...(title === null ? {} : { within: `thread:${title.toLowerCase()}` }) };
       },
       skipped: async () => this.skippedBlobs(),
       recordSkipped: async (entries) => this.recordSkippedBlobs(entries),

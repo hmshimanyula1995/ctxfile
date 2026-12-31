@@ -37,6 +37,7 @@ import os
     #expect(state.agents[4].details == nil)
     #expect(state.lines.map(\.who) == [.you, .voice])
     #expect(job.replies.map(\.agent) == [.grok, nil, .chatgpt])
+    #expect(job.changes?.root == "/tmp/shop" && job.changes?.title == "Changed 1 file" && job.changes?.undone == nil)
     // A newer station may send things this version doesn't know.
     guard case .unknown = try JSONDecoder().decode(StationFrame.self, from: Data(#"{"type":"later"}"#.utf8)) else {
         throw WorkspaceFailure.invalid
@@ -46,7 +47,7 @@ import os
 @Test func commandsMatchWhatTheStationAccepts() throws {
     let full = VoiceConfiguration(
         provider: "grok", key: "k", model: "m", voice: "eve", edits: true, control: true, memory: true, models: ["claude": "opus"], root: "/tmp/shop",
-        folders: ["/tmp/shop"], reference: "Notes",
+        folders: ["/tmp/shop"], access: ["/tmp/shop": "edit"], reference: "Notes",
         thread: UUID(uuidString: "7E9B1C52-4C0D-4E6B-9F6A-2B1D3C4E5F60"), isPrivate: true, phone: true, attentive: true, hears: true)
     let commands: [VoiceCommand] = [
         .start, .stop, .interrupt, .renew, .mute(true), .text("Hey Claude"), .cancel("1"), .finish("1"), .audio(Data([0, 0, 0xFF, 0x7F])),
@@ -450,11 +451,42 @@ func theSoundHardwareAcceptsOurSetup(listening: Bool) throws {
     #expect(thread.messages.map(\.text) == ["Plan", "Name it", "Beacon", "Keep it short", "I agree"])
     #expect(thread.messages.map(\.author) == [nil, nil, .grok, nil, .chatgpt])
     #expect(thread.messages.dropFirst().map(\.source) == ["Voice", "Voice · Grok 9", "Voice", "Voice"])
+    #expect(thread.messages.map { $0.changes?.count } == [nil, nil, nil, nil, 1])
     kit.model.receive(try frames()[4])
     #expect(workspace.screen == .projects)
     // Nothing to keep when an agent failed before answering.
     workspace.record(FinishedJob(id: "9", thread: first, lead: .grok, task: "X", state: .failed, replies: []))
     #expect(workspace.conversation(first)?.messages.count == 5)
+}
+
+@Test @MainActor func whatVoiceChangedCanBeTakenBackWhereverItWasAsked() throws {
+    let workspace = WorkspaceModel()
+    let changes = FileChanges(root: "/tmp/shop", checkpoint: UUID(), files: [FileChange(path: "cart.ts", kind: .changed)])
+    func job(_ thread: UUID?, _ state: VoiceState.Job.Status, _ replies: [FinishedJob.Answer] = []) -> FinishedJob {
+        FinishedJob(id: "1", thread: thread, root: "/tmp/shop", lead: .grok, task: "Fix the cart", state: state, replies: replies, changes: changes)
+    }
+    // Stopped halfway, and nobody had answered yet.
+    workspace.record(job(workspace.active.id, .stopped))
+    #expect(workspace.active.messages.map(\.source) == ["Voice", "Unfinished"])
+    #expect(workspace.active.messages.last?.changes == changes && workspace.active.messages.last?.text.contains("cart.ts") == true)
+
+    // In another project than the open chat, or in a thread that is gone, nothing but the way back is kept.
+    for thread in [nil, UUID()] {
+        workspace.record(job(thread, .done, [.init(agent: .grok, text: "Hush")]))
+        let kept = try #require(workspace.recent.first)
+        #expect(kept.root == "/tmp/shop" && kept.messages.map(\.changes) == [changes])
+        #expect(!kept.messages.contains { $0.text.contains("Hush") || $0.text.contains("Fix the cart") })
+        // The one that is gone may have been private, so this one isn't saved.
+        #expect((kept.temporary == true) == (thread != nil))
+    }
+    workspace.record(FinishedJob(id: "2", thread: workspace.active.id, lead: .grok, task: "Fix it", state: .failed, replies: [], unlisted: true))
+    #expect(workspace.notice == WorkspaceFailure.changesUnknown.message)
+}
+
+@Test @MainActor func voiceHearsHowFarAgentsMayGoInEachProject() {
+    let workspace = WorkspaceModel()
+    workspace.projectAccess = ["/tmp/shop": .read, "/tmp/other": .full]
+    #expect(workspace.surroundings.access == ["/tmp/shop": "read", "/tmp/other": "full"])
 }
 
 @Test @MainActor func privateChatsAreNotSharedWithVoice() {
