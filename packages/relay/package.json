@@ -1,6 +1,6 @@
 {
   "name": "@ctxfile/relay",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "The ctxfile relay: an always-on MCP endpoint over an encrypted vault. Self-hosted, for your own devices or a team. Stores ciphertext, serves the ctxfile tools (context, threads, memory, tasks), wakes agents for approved tasks, issues grants, keeps an append-only audit log.",
   "type": "module",
   "license": "Apache-2.0",
@@ -58,7 +58,7 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.29.0",
     "better-sqlite3": "^12.11.1",
-    "ctxfile": "^0.8.0",
+    "ctxfile": "^0.9.0",
     "zod": "^4.0.0"
   },
   "devDependencies": {

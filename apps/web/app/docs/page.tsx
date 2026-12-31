@@ -47,8 +47,8 @@ codex mcp add ctxfile -- npx -y ctxfile --root .`}</code></pre>
       <h2 id="switch">Switch in the middle of a task</h2>
       <p>
         Been working in one agent already? This opens Codex with the chat you just had, and needs no setup. It
-        works for <code>claude</code>, <code>gemini</code> and <code>opencode</code> too, from the release after
-        0.8.0.
+        works for <code>claude</code>, <code>gemini</code> and <code>opencode</code> too, from
+        0.9.0.
       </p>
       <pre><code>{SWITCH_COMMAND}</code></pre>
       <p>

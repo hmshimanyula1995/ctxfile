@@ -16,7 +16,7 @@ export default function Cli() {
       topic="terminal"
       summary={
         <>
-          Run <code>ctxfile --version</code> before following this reference. The default command starts the stdio MCP server. Guided setup and task commands require 0.7.0 or later, and the demo 0.7.2. The <code>sessions</code>, <code>allow</code> and <code>cleanup</code> commands require 0.8.0, and <code>switch</code> and <code>ask</code> the release after it. The Mac app bundles its own copy.
+          Run <code>ctxfile --version</code> before following this reference. The default command starts the stdio MCP server. Guided setup and task commands require 0.7.0 or later, and the demo 0.7.2. The <code>sessions</code>, <code>allow</code> and <code>cleanup</code> commands require 0.8.0, and <code>switch</code> and <code>ask</code> 0.9.0. The Mac app bundles its own copy.
         </>
       }
     >
