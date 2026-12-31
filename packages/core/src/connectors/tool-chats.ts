@@ -56,6 +56,15 @@ export function toolChatsIn(base: string, env: NodeJS.ProcessEnv = process.env):
   };
 }
 
+/** Such places as patterns, for programs that take a list of files to keep closed. Each is a file or a folder. */
+export const CHAT_GLOBS = [".aider.*", "rollout-*.jsonl", ...Object.entries(CHATS).flatMap(([folder, names]) => names.flatMap((name) => [`${folder}/${name}`, `${folder}/${name}/**`]))];
+
+/** The same for folders in this project that the user told a tool to use, by their full paths. */
+export function chatPlacesIn(base: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  const from = realPath(base);
+  return toolFolders(env).flatMap(({ folder, chats }) => chats.map((name) => path.join(futurePath(path.resolve(folder)), name)).filter((place) => isWithin(place, from)));
+}
+
 /** Whether a text is Aider's history, which the user can have it keep under any name. */
 export function isAiderHistory(text: string): boolean {
   return /^\s*# aider chat started at \d/.test(text);

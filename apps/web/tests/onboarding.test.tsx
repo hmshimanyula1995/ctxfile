@@ -80,6 +80,13 @@ describe("developer onboarding", () => {
     expect(events).toHaveBeenCalledTimes(1);
   });
 
+  it("offers a switch in the middle of a task, without a thread saved before", async () => {
+    render(<Home />);
+    click("Copy switch command");
+    await screen.findByText(/copied/i);
+    expect(write).toHaveBeenCalledWith("npx -y ctxfile@latest switch codex");
+  });
+
   it("disables repeated clicks while copying and offers a direct client report", async () => {
     let finish!: () => void;
     write.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));

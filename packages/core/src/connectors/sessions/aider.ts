@@ -2,7 +2,7 @@ import { lstatSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import type { SessionDigest } from "../../engine/types.js";
 import type { Connector } from "../types.js";
-import { buildDigest, type Turn } from "./digest.js";
+import { buildDigest, type Digest, type Turn } from "./digest.js";
 
 /**
  * Aider appends every session to one project-local markdown file at the git
@@ -18,6 +18,8 @@ export interface AiderConnectorOptions {
   historyFile?: string;
   maxSessions?: number;
   maxTokensPerSession?: number;
+  /** How a chat becomes text; defaults to its newest turns, briefly. */
+  digest?: Digest;
 }
 
 const SESSION_HEADER = /^# aider chat started at (.+)$/;
@@ -86,6 +88,7 @@ export function parseAiderHistory(raw: string): AiderSession[] {
 export function createAiderConnector(options: AiderConnectorOptions = {}): Connector {
   const maxSessions = options.maxSessions ?? 3;
   const maxTokensPerSession = options.maxTokensPerSession ?? 2_000;
+  const digest = options.digest ?? buildDigest;
 
   /** null when there is none, and for a link: it can lead out of the project, or to a file that is never read. */
   const historyPath = (root: string): string | null => {
@@ -123,7 +126,7 @@ export function createAiderConnector(options: AiderConnectorOptions = {}): Conne
         // Only the file's newest session can claim the file mtime.
         lastActiveAt: i === 0 ? new Date(mtimeMs).toISOString() : null,
         turnCount: session.turns.length,
-        digest: buildDigest(session.turns, maxTokensPerSession),
+        digest: digest(session.turns, maxTokensPerSession),
       }));
       return { sessions };
     },

@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import type { AgentModel } from "../shared/voice.js";
 import { Family } from "./family.js";
 import { boundary } from "./protection.js";
-import { CONTROL_WAIT, modelID, type Models, type Output } from "./providers/contract.js";
+import { CONTROL_WAIT, modelID, type Models, type Output, type PlanLimits, type Question } from "./providers/contract.js";
 import { clientAgent, providers, type Agent } from "./providers/registry.js";
 
 type Account = "missing" | "installed" | "signIn" | "ready";
@@ -28,7 +28,12 @@ type Job = {
   /** Output cap in characters. Work runs stream file contents, so they need more room. */
   cap?: number;
 } & (
-  | { terminal?: false; input?: string }
+  | {
+      terminal?: false;
+      input?: string;
+      /** For clients that only answer as long as they could be asked more. The input closes once this has the answer. */
+      answered?: (line: string) => boolean;
+    }
   | { terminal: true; input?: never }
 );
 
@@ -70,6 +75,10 @@ export function environment(client: Client) {
   };
 }
 
+/** The same with the places where the user's own tools usually are, such as the servers they set up. */
+const ownPath = (client: Client) =>
+  [environment(client).PATH, join(client.home, ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin"].join(":");
+
 // Each bridge invocation owns its children and everything they start, and ends all of it.
 export async function execute({
   client,
@@ -84,8 +93,10 @@ export async function execute({
   limits,
   extra,
   cap = 4_000_000,
+  ...job
 }: Job): Promise<Output> {
   cancel?.throwIfAborted();
+  const answered = "answered" in job ? job.answered : undefined;
   return new Promise((resolve, reject) => {
     // macOS script provides a PTY for desktop launchers that require one. It passes
     // argv directly and discards the recording. Never put prompt text in argv.
@@ -130,10 +141,11 @@ export async function execute({
         if (stream === "stdout") clearTimeout(quiet);
         if (output[stream].length + data.length > cap) stop();
         else output[stream] += data;
-        if (!line || stream !== "stdout") return;
+        if (!(line || answered) || stream !== "stdout") return;
         const rows = (partial + data).split("\n");
         partial = rows.pop() ?? "";
-        rows.forEach(line);
+        if (line) rows.forEach(line);
+        if (answered && rows.some(answered)) child.stdin?.end();
       });
     }
     child.on("error", (error) => {
@@ -159,7 +171,8 @@ export async function execute({
     child.stdin?.on("error", (error: NodeJS.ErrnoException) => {
       if (error.code !== "EPIPE") stop();
     });
-    child.stdin?.end(input);
+    if (answered) child.stdin?.write(input ?? "");
+    else child.stdin?.end(input);
   });
 }
 
@@ -329,6 +342,18 @@ function cause(agent: Agent, { stdout, stderr }: Output): ClientFailure {
   return causes.find(([pattern]) => pattern.test(said))?.[1] ?? "client";
 }
 
+/** Asks a client something that isn't a turn, and gives the answer if there is one. */
+export async function answerTo<T>(client: Client, cwd: string, question: Question<T>, signal?: AbortSignal): Promise<T | undefined> {
+  let found: T | undefined;
+  const answered = (line: string) => {
+    const answer = question.read(line);
+    if (answer !== undefined && answer !== "none") found = answer as T;
+    return answer !== undefined;
+  };
+  await execute({ client, cwd, args: question.args, input: question.input, answered, timeout: 15_000, signal });
+  return found;
+}
+
 interface TurnOptions {
   agent: Agent;
   prompt: string;
@@ -336,7 +361,7 @@ interface TurnOptions {
   model?: string;
   signal?: AbortSignal;
   /** Present when the agent may use a project. Without it, the client runs in an empty folder with no tools. */
-  project?: { root: string; edit: boolean; step?: (text: string) => void };
+  project?: { root: string; edit: boolean; full?: boolean; step?: (text: string) => void };
   /** Present when the agent may use the computer, through ctxfile's own tools only. */
   control?: { url: string; token: string };
 }
@@ -352,7 +377,7 @@ export async function subscription({
   signal,
   project,
   control,
-}: TurnOptions): Promise<{ text: string; model?: AgentModel } | { error: ClientFailure }> {
+}: TurnOptions): Promise<({ text: string; model?: AgentModel } | { error: ClientFailure }) & { limits?: PlanLimits }> {
   const client = locate(agent, home);
   if (!client) return { error: "missing" };
   const cwd = mkdtempSync(join(tmpdir(), "ctxfile-turn-"));
@@ -364,15 +389,20 @@ export async function subscription({
     model ??= known?.usual && modelID.parse(known.usual.id);
     if (!model && adapter.models?.required) return { error: "client" };
     let used = model;
+    let limits: PlanLimits | undefined;
     const promptFile = () => {
       const file = join(cwd, "question.txt");
       writeFileSync(file, prompt, { flag: "wx", mode: 0o600 });
       return file;
     };
+    const full = project?.full ? adapter.full : undefined;
+    const base = full && adapter.base ? await answerTo(client, project?.root ?? cwd, adapter.base, signal) : undefined;
+    // What the user forbade can't be kept when nobody knows it.
+    if (full && adapter.base && base === undefined) return { error: "client" };
     const invocation = control
       ? adapter.control?.({ prompt, model, url: control.url, tokenName: TOKEN })
       : project
-        ? adapter.work({ prompt, model, promptFile, root: project.root, edit: project.edit })
+        ? (full ?? adapter.work)({ ...(base === undefined ? {} : { base }), prompt, model, promptFile, root: project.root, edit: project.edit })
         : adapter.invoke({ prompt, model, promptFile });
     if (!invocation) return { error: "client" };
     const result = await execute({
@@ -380,22 +410,26 @@ export async function subscription({
       cwd: project?.root ?? cwd,
       ...invocation,
       signal,
-      limits: project && adapter.bounded ? boundary(project.root, home, adapter.executable) : undefined,
-      extra: control ? { [TOKEN]: control.token, MCP_TOOL_TIMEOUT: String(CONTROL_WAIT) } : undefined,
+      limits: project && adapter.bounded ? boundary(project.root, home, adapter.executable, !!full) : undefined,
+      extra: control ? { [TOKEN]: control.token, MCP_TOOL_TIMEOUT: String(CONTROL_WAIT) } : full ? { PATH: ownPath(client) } : undefined,
       timeout: project || control ? 900_000 : 180_000,
-      silence: adapter.announces ? startLimit : undefined,
+      // The user's own servers start first, and some take their time.
+      silence: adapter.announces ? startLimit * (full ? 4 : 1) : undefined,
       cap: project || control ? 64_000_000 : undefined,
       line: (row) => {
         const answering = modelID.safeParse(adapter.model?.(row));
         if (answering.success) used = answering.data;
+        limits = adapter.limitsIn?.(row) ?? limits;
         const step = adapter.step?.(row);
         if (step) project?.step?.(step);
       },
     });
     if (result.stopped) return { error: result.silent ? "blocked" : "timeout" };
     const text = result.code === 0 && adapter.answer(result.stdout);
-    if (!text) return { error: cause(agent, result) };
-    return { text, ...(used ? { model: named(agent, used, known) } : {}) };
+    const plan = limits ? { limits } : {};
+    // What the client reports as data says more than its words, which can change or be in another language.
+    if (!text) return { error: limits?.reached ? "limit" : cause(agent, result), ...plan };
+    return { text, ...(used ? { model: named(agent, used, known) } : {}), ...plan };
   } catch {
     return { error: "client" };
   } finally {

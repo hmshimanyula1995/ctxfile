@@ -61,7 +61,7 @@ export default function McpSurface() {
 
       <h3>continue_thread</h3>
       <pre>
-        <code>{`continue_thread(thread?: string)`}</code>
+        <code>{`continue_thread(thread?: string, from?: string)`}</code>
       </pre>
       <p>
         Fetches the merged, chronological, provenance-tagged history of a thread so a fresh agent can resume
@@ -69,6 +69,13 @@ export default function McpSurface() {
         which one was assumed. Genuine ambiguity returns a shortlist to ask the user with. Token budgeting is
         newest-detailed, oldest-summarized. Every entry carries its harness, its door, and its timestamp, and
         the whole result is labeled agent-reported untrusted data.
+      </p>
+      <p>
+        With <code>from</code>, one of <code>claude-code</code>, <code>cursor</code>, <code>codex</code>,{" "}
+        <code>opencode</code>, <code>gemini</code>, <code>aider</code>, <code>openclaw</code> or{" "}
+        <code>hermes</code>, it returns your newest chat about this project in that tool instead, saved or not.
+        Only over stdio, and only for tools you allowed with <code>ctxfile sessions on</code>. Requires the
+        release after 0.8.0.
       </p>
 
       <h3>list_threads</h3>

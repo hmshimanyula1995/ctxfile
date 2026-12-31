@@ -8,7 +8,7 @@ import { hasNamesake, loosely, realPath } from "../../paths.js";
 import { UserError } from "../../user-error.js";
 import type { Connector } from "../types.js";
 import { copyDatabase } from "./database-copy.js";
-import { buildDigest, type Turn } from "./digest.js";
+import { buildDigest, type Digest, type Turn } from "./digest.js";
 import { modifiedAt, newestSessions } from "./transcript.js";
 
 export interface CursorConnectorOptions {
@@ -18,6 +18,8 @@ export interface CursorConnectorOptions {
   cursorUserDir?: string;
   maxSessions?: number;
   maxTokensPerSession?: number;
+  /** How a chat becomes text; defaults to its newest turns, briefly. */
+  digest?: Digest;
   /** Opt-in only: read the GLOBAL composer DB (all Cursor chats across every
       project, not scoped to this one) when the project has no transcripts.
       Off by default so a project never ingests unrelated conversations. */
@@ -157,7 +159,8 @@ function transcriptSessions(
   { cursorHomeDir, cursorUserDir }: { cursorHomeDir: string; cursorUserDir: string },
   root: string,
   maxSessions: number,
-  maxTokens: number
+  maxTokens: number,
+  digest: Digest
 ): SessionDigest[] {
   const transcriptsDir = path.join(cursorHomeDir, "projects", encodeCursorProjectPath(root), "agent-transcripts");
   if (!existsSync(transcriptsDir)) return [];
@@ -176,7 +179,7 @@ function transcriptSessions(
       startedAt: null,
       lastActiveAt: new Date(file.mtimeMs).toISOString(),
       turnCount: turns.length,
-      digest: buildDigest(turns, maxTokens),
+      digest: digest(turns, maxTokens),
     };
   });
 }
@@ -192,7 +195,7 @@ interface ComposerData {
   fullConversationHeadersOnly?: ComposerHeader[];
 }
 
-function composerSessions(cursorUserDir: string, maxSessions: number, maxTokens: number): SessionDigest[] {
+function composerSessions(cursorUserDir: string, maxSessions: number, maxTokens: number, digest: Digest): SessionDigest[] {
   const dbPath = path.join(cursorUserDir, "globalStorage", "state.vscdb");
   if (!existsSync(dbPath)) return [];
 
@@ -221,7 +224,8 @@ function composerSessions(cursorUserDir: string, maxSessions: number, maxTokens:
 
     const bubbleText = db.prepare("SELECT value FROM cursorDiskKV WHERE key = ?");
     const sessions: SessionDigest[] = [];
-    for (const composer of composers.slice(0, maxSessions)) {
+    for (const composer of composers) {
+      if (sessions.length >= maxSessions) break;
       const headers = composer.fullConversationHeadersOnly;
       if (!composer.composerId || !Array.isArray(headers) || headers.length === 0) continue;
       const turns: Turn[] = [];
@@ -247,7 +251,7 @@ function composerSessions(cursorUserDir: string, maxSessions: number, maxTokens:
         lastActiveAt: null,
         turnCount: turns.length,
         // Global DB is not workspace-scoped; flag that in the digest.
-        digest: `(workspace unverified)\n${buildDigest(turns, maxTokens)}`,
+        digest: `(workspace unverified)\n${digest(turns, maxTokens)}`,
       });
     }
     return sessions;
@@ -264,6 +268,7 @@ export function createCursorConnector(options: CursorConnectorOptions = {}): Con
   const cursorUserDir = options.cursorUserDir ?? defaultCursorUserDir();
   const maxSessions = options.maxSessions ?? 3;
   const maxTokensPerSession = options.maxTokensPerSession ?? 2_000;
+  const digest = options.digest ?? buildDigest;
   const includeGlobalComposer = options.includeGlobalComposer ?? false;
 
   return {
@@ -275,13 +280,13 @@ export function createCursorConnector(options: CursorConnectorOptions = {}): Con
 
     async snapshot({ config }) {
       // Workspace-scoped transcripts are authoritative and project-specific.
-      const fromTranscripts = transcriptSessions({ cursorHomeDir, cursorUserDir }, config.root, maxSessions, maxTokensPerSession);
+      const fromTranscripts = transcriptSessions({ cursorHomeDir, cursorUserDir }, config.root, maxSessions, maxTokensPerSession, digest);
       if (fromTranscripts.length > 0) return { sessions: fromTranscripts };
       // The global composer DB is NOT project-scoped: it holds every Cursor
       // chat across all projects. Only read it when explicitly opted in, so a
       // project with no transcripts never ingests unrelated conversations.
       if (!includeGlobalComposer) return { sessions: [] };
-      return { sessions: composerSessions(cursorUserDir, Math.min(2, maxSessions), maxTokensPerSession) };
+      return { sessions: composerSessions(cursorUserDir, Math.min(2, maxSessions), maxTokensPerSession, digest) };
     },
   };
 }

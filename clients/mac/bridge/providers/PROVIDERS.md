@@ -4,9 +4,27 @@ The [registry](registry.ts) maps a stable chat ID to one [adapter](contract.ts).
 
 ## Access and model selection
 
-Direct and Lead prefer the provider’s installed CLI. Sign in through **Connections**. The app checks provider status when the login command exits. Use **Refresh** to check again. Saved website cookies are separate. A sign-in check establishes the login method only. Plan coverage, quotas, model availability and client configuration still apply. None of the vendor CLIs ship in the DMG.
+Direct and Lead prefer the provider’s installed CLI. **Set up** in **Connections** installs the CLI if it is missing and opens its sign-in. **Sign in** does the second part only. The app checks provider status when the login ends. Use **Refresh** to check again. Saved website cookies are separate. A sign-in check establishes the login method only. Plan coverage, quotas, model availability and client configuration still apply. None of the vendor CLIs ship in the DMG.
 
 The runner checks the per-user `Library/Application Support/ctxfile/Clients` and `.local/bin` directories, supported app bundles, Homebrew and NVM. Normal turns use a fresh directory and an environment without inherited API keys. Providers can still read their own saved settings. A command failure never retries through a different provider or a paid API.
+
+### Setting up
+
+[setup.ts](../setup.ts) installs a client, lets it sign in and reads what is left of a plan. It does the first two only after a click for that one client.
+
+- **Install** runs the vendor’s own install script, unchanged, in the user’s home. The script has to come over HTTPS from a host listed in the adapter. Redirects are followed one at a time, and only to such a host. The script has to be complete. An adapter gets an `installer` only when that script checks its download against a published checksum and never waits for an answer. Check both again when a vendor changes its script. The script finds `~/.local/bin` in its `PATH`, so it has no reason to edit shell settings. An `installer` entry needs the same host in `Agent.installerHost` and in the [shared fixture](../../Tests/Fixtures/setup.json).
+- **Sign-in** always runs in the vendor’s unmodified client. ctxfile gets no password, code or token, and only asks for the status afterwards. `signsInByBrowser` is for clients that open the browser and finish by themselves. Claude Code signs in in its own Terminal window, because Anthropic’s terms don’t let other apps offer that login. Keep it that way.
+- **Limits** come from the client: `limits` asks for them without using the plan, `limitsIn` reads them from the output of an answer. Clients without either show none. Never estimate them. Asking contacts the provider, so it needs a click, the setting in **Connections**, a sign-in that just ended, or a turn that just hit a limit. It never goes to another provider than the one that was used.
+
+### Working in a project
+
+The person chooses per project how far agents may go. The engine gets it as `project` with a request, and a request without it runs in an empty folder with no tools, as before. [LeadTurn](../../Sources/Workspace/LeadTurn.swift) gives the choice to the lead only. Assistants never get more than reading.
+
+- **Read files** and **Change files** use `work`: file tools only, inside the limits in [protection.ts](../protection.ts), with nothing the person set up in the client.
+- **Full agent** uses `full`: the client starts with the person’s own skills, servers and rules, and refuses what they haven’t allowed there. It must never bypass the client’s permissions, and must leave out what the project itself brings, since a downloaded one could start programs. Claude Code gets `--setting-sources user`. Codex builds on the permissions the person chose there: `base` reads them with `config/read`, and the turn doesn’t start when it can’t. It also gets a `projects` table that marks the project as untrusted, as one table, because the dotted form of that setting doesn’t replace the saved one. Without trust Codex would refuse nearly every command, so the turn also sets `approval_policy`, except where the person chose `untrusted` themselves. An adapter without `full` changes files instead.
+- Files in the project that hold secrets stay closed in every mode, by the system’s own limits: Codex sets them itself, and ctxfile puts [a boundary](../protection.ts) around the others. In **Full agent** that boundary leaves the home folder open, because the person’s own servers may need it, except for ctxfile’s approval key, vault token and undo copies. What the person allowed (`~/.ctxfile/permissions.json`) can be read there and not changed. If Claude Code’s own sandbox is on, its commands can’t start in there and are refused.
+
+Before an agent may change files, [undo.ts](../undo.ts) sets the project’s files aside in `~/.ctxfile/undo`. It then keeps only those that changed, for a week. It doesn’t use the project’s Git data. The copies are exact, so they aren’t redacted, and the folder is closed to agents. A file that was changed again since is never overwritten. Files that Git ignores and files that hold secrets aren’t set aside. Above 30,000 files or 500 MB there is no undo, and the app says so before the first change.
 
 **Model** accepts an ID supported by the installed CLI. Reset clears the override. Optional API connections use their own model IDs and Keychain entries. **Direct & Lead** opts that provider into API billing for the app session. Review shows the route before sending. API comparison sends independently to each selected endpoint.
 
@@ -14,12 +32,14 @@ The runner checks the per-user `Library/Application Support/ctxfile/Clients` and
 
 - ID `chatgpt`, mentions `@ChatGPT` and `@Codex`. The app also checks the Codex binaries inside ChatGPT.app and Codex.app.
 - Use `codex login`. The probe `codex login status` must identify ChatGPT. Inspect [authentication](https://developers.openai.com/codex/auth/) and [non-interactive execution](https://developers.openai.com/codex/noninteractive/) when upgrading.
+- Installer: `https://chatgpt.com/codex/install.sh` with `CODEX_NON_INTERACTIVE=1`, which answers its questions with no. Limits: `account/rateLimits/read` of `codex app-server`. `codex app-server generate-json-schema --out <folder>` writes the schema of the installed version.
 - Baseline CLI 0.179.0. The adapter uses ephemeral, read-only `codex exec`, stdin and JSON lines. Only the last agent message of a completed turn becomes a reply. Check `codex exec --help` and feature flags on upgrades.
 - API uses OpenAI Chat Completions. Interactive coding sessions are a separate, reviewed workspace-write launch with approval prompts and the project MCP server.
 
 ## Claude · [claude.ts](claude.ts)
 
 - ID `claude`, mention `@Claude`. Use `claude auth login --claudeai`. The JSON status must indicate an authenticated first-party claude.ai account.
+- Installer: `https://claude.ai/install.sh`, which redirects to `downloads.claude.ai`. Limits: the `rate_limit_event` line that comes with an answer. No command tells them alone, so they show after the first question.
 - Baseline Claude Code 2.1.319. Check `claude --help` and `claude auth status --help` against the [CLI reference](https://code.claude.com/docs/en/cli-reference) and [account terms](https://code.claude.com/docs/en/legal-and-compliance). Normal turns use print mode, stdin, safe mode, no tools, no persisted session and plain output.
 - API uses Anthropic Messages and extracts text blocks. Interactive handoffs launch Claude Code with manual permission prompts and a project MCP configuration.
 

@@ -4,14 +4,16 @@ import path from "node:path";
 import type { SessionDigest } from "../../engine/types.js";
 import { isWithin } from "../../paths.js";
 import type { Connector } from "../types.js";
-import { buildDigest, type Turn } from "./digest.js";
-import { currentBranch, modifiedAt } from "./transcript.js";
+import { buildDigest, type Digest, type Turn } from "./digest.js";
+import { currentBranch, modifiedAt, newestSessions } from "./transcript.js";
 
 export interface ClaudeCodeConnectorOptions {
   /** Override for tests; defaults to ~/.claude. */
   claudeDir?: string;
   maxSessions?: number;
   maxTokensPerSession?: number;
+  /** How a chat becomes text; defaults to its newest turns, briefly. */
+  digest?: Digest;
 }
 
 // Claude Code encodes the project cwd by replacing every non-alphanumeric
@@ -74,7 +76,7 @@ function said({ type, message }: TranscriptLine): string {
 }
 
 /** Null for a transcript without messages, and for one that ran elsewhere: /x/my-app and /x/my.app share a folder. */
-function parseSessionFile(filePath: string, root: string, maxTokens: number): SessionDigest | null {
+function parseSessionFile(filePath: string, root: string, maxTokens: number, digest: Digest): SessionDigest | null {
   let raw: string;
   try {
     raw = readFileSync(filePath, "utf8");
@@ -113,7 +115,7 @@ function parseSessionFile(filePath: string, root: string, maxTokens: number): Se
     startedAt: turns[0]!.timestamp,
     lastActiveAt: turns[turns.length - 1]!.timestamp,
     turnCount: turns.length,
-    digest: buildDigest(turns, maxTokens),
+    digest: digest(turns, maxTokens),
   };
 }
 
@@ -121,6 +123,7 @@ export function createClaudeCodeConnector(options: ClaudeCodeConnectorOptions = 
   const claudeDir = options.claudeDir ?? path.join(os.homedir(), ".claude");
   const maxSessions = options.maxSessions ?? 3;
   const maxTokensPerSession = options.maxTokensPerSession ?? 2_000;
+  const digest = options.digest ?? buildDigest;
 
   return {
     name: "claude-code-sessions",
@@ -141,13 +144,7 @@ export function createClaudeCodeConnector(options: ClaudeCodeConnectorOptions = 
         .sort((a, b) => b.mtimeMs - a.mtimeMs)
         .slice(0, MAX_FILES);
 
-      const sessions: SessionDigest[] = [];
-      for (const file of files) {
-        if (sessions.length === maxSessions) break;
-        const session = parseSessionFile(file.filePath, config.root, maxTokensPerSession);
-        if (session) sessions.push(session);
-      }
-      return { sessions };
+      return { sessions: newestSessions(files, maxSessions, ({ filePath }) => parseSessionFile(filePath, config.root, maxTokensPerSession, digest)) };
     },
   };
 }

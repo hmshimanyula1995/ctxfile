@@ -100,7 +100,8 @@ export default function MacPreview() {
               <dd>Drag ctxfile into Applications. The app includes the local server and Node runtime.</dd>
               <dt>Connect the clients you use</dt>
               <dd>
-                Open ctxfile, go to Connections and install or sign in to each provider’s own client. See{" "}
+                Open ctxfile, go to Connections and choose Set up. It installs the provider’s own client and
+                opens the sign-in. See{" "}
                 <Link href="/docs/providers">supported clients</Link>.
               </dd>
               <dt>Start a thread</dt>

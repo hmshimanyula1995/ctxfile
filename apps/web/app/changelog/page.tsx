@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { PageIntro } from "@/components/PageIntro";
 import type { Metadata } from "next";
 import { SiteNav } from "@/components/SiteNav";
@@ -19,6 +20,76 @@ export default function Changelog() {
         </PageIntro>
 
         <div className="log-list">
+          <article className="log-entry">
+            <span className="log-date">Next</span>
+            <div className="log-body">
+              <span className="log-tag">Next Mac preview</span>
+              <h2>Let agents work in your project, and undo what they change</h2>
+              <p>
+                Choose for each project whether agents only see the thread, read files, change files or work{" "}
+                <Link href="/docs/mac#access">with your own tools and rules</Link>. An answer lists the files that
+                changed, and <strong>Undo</strong> puts them back, with or without Git.
+              </p>
+              <h2>Set up your agents with one click</h2>
+              <p>
+                <strong>Set up</strong> in Connections installs Codex or Claude Code with the provider’s own
+                installer and opens the sign-in. For Codex that happens in your browser, without Terminal.
+              </p>
+              <ul>
+                <li>
+                  See how much of your ChatGPT and Claude plans is used, and{" "}
+                  <Link href="/docs/providers#limits">when they start over</Link>.
+                </li>
+                <li>
+                  When a plan is used up in the middle of a task, pass the question and the thread on to another
+                  agent with one click.
+                </li>
+                <li>
+                  You sign in with the provider. ctxfile never sees your password and doesn’t keep a sign-in.
+                </li>
+              </ul>
+            </div>
+          </article>
+          <article className="log-entry">
+            <span className="log-date">Next</span>
+            <div className="log-body">
+              <span className="log-tag">Next ctxfile release</span>
+              <h2>Switch agents in the middle of a task</h2>
+              <p>
+                <code>ctxfile switch codex</code> opens Codex with the chat you just had in Claude Code, or any
+                other tool ctxfile reads, and your Git changes. It opens Claude Code, Gemini CLI and OpenCode the
+                same way, and <code>--print</code> writes the text for any other tool. Nothing has to be saved
+                first.
+              </p>
+              <ul>
+                <li>
+                  Inside an agent, ask it to continue what you did in another tool: <code>continue_thread</code>{" "}
+                  takes <code>from</code>.
+                </li>
+                <li>
+                  Your chats in other tools stay closed until you allow them. <code>switch</code> can also ask for
+                  a single time.
+                </li>
+                <li>
+                  Switch as often as you like: the next agent still learns how the work began.
+                </li>
+                <li>
+                  <code>--worktree</code> gives the agent a folder and a branch of its own, with your uncommitted
+                  changes, so two agents can work at the same time.
+                </li>
+                <li>
+                  <code>ctxfile ask codex,gemini &quot;is this safe?&quot;</code> puts one question to several
+                  agents at once and prints their answers. They can&apos;t change your files, and files like{" "}
+                  <code>.env</code> are closed to them.
+                </li>
+                <li>
+                  <code>ctxfile connect</code> asks once whether the agents you connect may see the chats you
+                  already had about the project.
+                </li>
+              </ul>
+            </div>
+          </article>
+
           <article className="log-entry">
             <span className="log-date">2026-12-26</span>
             <div className="log-body">

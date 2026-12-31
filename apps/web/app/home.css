@@ -169,3 +169,7 @@
   .home .intro-actions { margin-top:20px; }
   .home h1 { margin-bottom:16px; }
 }
+
+.coding .install {
+  margin-block: 24px 4px;
+}

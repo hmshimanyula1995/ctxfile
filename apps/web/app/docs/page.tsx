@@ -1,6 +1,6 @@
 import { Guide } from "@/components/Reading";
 import type { Metadata } from "next";
-import { CONNECT_COMMAND, DEMO_COMMAND, SAVE_PROMPT, RESUME_PROMPT } from "@/lib/handoff";
+import { CONNECT_COMMAND, DEMO_COMMAND, SAVE_PROMPT, RESUME_PROMPT, SWITCH_COMMAND } from "@/lib/handoff";
 import Link from "next/link";
 
 export const metadata: Metadata = {
@@ -43,6 +43,17 @@ codex mcp add ctxfile -- npx -y ctxfile --root .`}</code></pre>
         This changes both clients’ user settings. Append <code>--dry-run</code> to preview.
         For manual setup or older releases, use the <Link href="/docs/clients">per-client instructions</Link>.
         To use the shorter commands below, install the CLI with <code>npm install -g ctxfile@latest</code>.
+      </p>
+      <h2 id="switch">Switch in the middle of a task</h2>
+      <p>
+        Been working in one agent already? This opens Codex with the chat you just had, and needs no setup. It
+        works for <code>claude</code>, <code>gemini</code> and <code>opencode</code> too, from the release after
+        0.8.0.
+      </p>
+      <pre><code>{SWITCH_COMMAND}</code></pre>
+      <p>
+        It asks before it reads the other tool&apos;s chat. See <Link href="/docs/cli#switch">all options</Link>.
+        To keep decisions for later, or for more than one agent, save a thread instead.
       </p>
       <h2 id="resume">Save and resume</h2>
       <p>Restart both tools in the same folder. After working on a change, ask the first agent to save it.</p>

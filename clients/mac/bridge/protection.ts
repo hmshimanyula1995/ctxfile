@@ -1,7 +1,7 @@
 import { lstatSync, readdirSync, realpathSync, statSync, type Dirent } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
-import { isDeniedPath, redactContent } from "ctxfile";
+import { DENIED_GLOBS, isDeniedPath, redactContent } from "ctxfile";
 
 export function clean(text: string): string {
   return redactContent(text).text.replace(/\b(?:xai-|AIza|ctxsub_)[\w-]{18,}/g, "[REDACTED:token]");
@@ -20,13 +20,10 @@ export function projectRoot(directory: string): string {
   return root;
 }
 
-const secretNames = [
-  ...[".env*", ".netrc", ".npmrc", "credentials", "credentials.json", ".credentials.json"],
-  ...["*.pem", "*.key", "*.p8", "*.p12", "*.pfx", "*.ppk", "*.jks", "*.keystore"],
-  ...["id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*"],
-];
 /** Whole folders of source code have such names too, so these are only about files wherever a client can tell. */
 const secretWords = ["*credentials*", "*Credentials*"];
+/** What ctxfile itself never reads, and a few more. */
+const secretNames = [...DENIED_GLOBS.filter((name) => !secretWords.includes(name)), "credentials", "credentials.json", ".credentials.json", "*.jks"];
 /** Files no agent may open, whatever it was asked or read somewhere. `*` stands for any characters. */
 export const secretFiles = [...secretNames, ...secretWords];
 /** The same for folders in the user's home. */
@@ -42,7 +39,7 @@ const [secret, asListed, secretLink] = [matching(secretFiles, "i"), matching(sec
 export const isSecret = (name: string) => isDeniedPath(name) || secret.test(name);
 
 /** Filled by tools only, and often with tens of thousands of folders. */
-const generated = new Set(["node_modules", ".git", ".build", "DerivedData", "Pods", "target"]);
+export const generated = new Set(["node_modules", ".git", ".build", "DerivedData", "Pods", "target"]);
 const slashed = (path: string) => (path.endsWith(sep) ? path : path + sep);
 /** Whether this is the folder itself or something in it. */
 const within = (path: string, folder: string) => slashed(path).startsWith(slashed(folder));
@@ -146,24 +143,31 @@ export function overlap(one: string, other: string): boolean {
 /**
  * Limits for macOS to put around a client. It then refuses the protected files itself, no matter
  * how a client reads its own rules. A client that already limits itself this way can't be put in here.
- * It covers the whole client, so the one named here can still sign in.
+ * It covers the whole client, so the one named here can still sign in. With `own` the client brings the
+ * user's own servers, which may need what is in the home folder. Then only the project's files are closed.
  */
-export function boundary(root: string, home: string, client?: string): string {
+export function boundary(root: string, home: string, client?: string, own = false): string {
   const quoted = (path: string) => '"' + path.replace(/["\\]/g, "\\$&") + '"';
   const capitals = (pattern: string) => expression(pattern).replace(/[a-z]/g, (letter) => "[" + letter + letter.toUpperCase() + "]");
   const rules = (patterns: string[]) => patterns.map((pattern) => '(regex #"/' + capitals(pattern.toLowerCase()) + '$")').join(" ");
   const names = `${rules(secretNames)} (require-all (require-not (vnode-type DIRECTORY)) (require-any ${rules(secretWords)}))`;
   // Other projects have such files too. Clients keep what they sign in with in hidden folders and in Library.
   const beside = dirname(real(root));
-  const around = `(subpath ${quoted(within(real(home), beside) ? real(root) : beside)})`;
+  const around = `(subpath ${quoted(own || within(real(home), beside) ? real(root) : beside)})`;
   const elsewhere = `(require-all (subpath ${quoted(real(home))}) (require-not (regex #"^${literal(real(home))}/([.][^/]+|Library)/")))`;
   const others = Object.entries(signIns).flatMap(([name, file]) => (name === client ? [] : [join(real(home), file)]));
-  const closed = [...secretFolders.map((folder) => join(real(home), folder)), ...others, ...linkedFolders(home), ...places(root)];
+  const personal = [...secretFolders.map((folder) => join(real(home), folder)), ...others, ...linkedFolders(home)];
+  // The user's own ctxfile server needs its folder. What signs in the user's name, opens their vault or holds copies
+  // for undo is closed even so, and what they allowed can't be changed.
+  const ctxfile = real(join(real(home), ".ctxfile"));
+  const mine = ["undo", "approval-key.json", "vault.json"].map((name) => join(ctxfile, name));
+  const closed = [...(own ? mine : personal), ...places(root)];
   const folders = closed.map((path) => "(subpath " + quoted(path) + ")").join(" ");
   return [
     "(version 1)",
     "(allow default)",
-    `(deny file-read-data file-write* (require-all (require-any ${around} ${elsewhere}) (require-any ${names})))`,
+    `(deny file-read-data file-write* (require-all (require-any ${own ? around : around + " " + elsewhere}) (require-any ${names})))`,
     `(deny file-read-data file-write* ${folders})`,
+    ...(own ? [`(deny file-write* (subpath ${quoted(join(ctxfile, "permissions.json"))}))`] : []),
   ].join("\n");
 }

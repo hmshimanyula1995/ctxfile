@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { secretFiles, secretFolders, signIns } from "../protection.js";
-import { describeTool, modelArgs, type ProviderAdapter } from "./contract.js";
+import { describeTool, modelArgs, percent, type PlanLimits, type ProviderAdapter } from "./contract.js";
 
 const account = z.object({
   loggedIn: z.literal(true),
@@ -20,6 +20,31 @@ const streamed = z.discriminatedUnion("type", [
   }),
 ]);
 
+const share = z.object({ utilization: z.number().min(0), resetsAt: z.number().optional() });
+const allowance = z.object({
+  type: z.literal("rate_limit_event"),
+  rate_limit_info: z.object({
+    status: z.string(),
+    unifiedWindows: z.object({ five_hour: share.optional(), seven_day: share.optional() }),
+  }),
+});
+
+/** Claude Code tells these with each answer. There is no way to ask for them alone. */
+function limitsIn(line: string): PlanLimits | undefined {
+  if (!line.includes("rate_limit_event")) return;
+  try {
+    const { status, unifiedWindows } = allowance.parse(JSON.parse(line)).rate_limit_info;
+    const windows = ([["five_hour", 300], ["seven_day", 10_080]] as const).flatMap(([name, minutes]) => {
+      const window = unifiedWindows[name];
+      if (!window) return [];
+      return [{ minutes, used: percent(window.utilization * 100), ...(window.resetsAt === undefined ? {} : { resets: window.resetsAt }) }];
+    });
+    return windows.length > 0 ? { windows, reached: status === "rejected" } : undefined;
+  } catch {
+    return;
+  }
+}
+
 function read(line: string) {
   try {
     return streamed.safeParse(JSON.parse(line)).data;
@@ -28,9 +53,21 @@ function read(line: string) {
   }
 }
 
+/** Files no agent may open, in any mode. */
+const closed = [
+  "--disallowedTools",
+  ...["Read", "Edit"].flatMap((tool) => [
+    ...secretFiles.map((name) => tool + "(**/" + name + ")"),
+    ...secretFolders.map((folder) => tool + "(~/" + folder + "/**)"),
+    ...Object.values(signIns).map((file) => tool + "(~/" + file + ")"),
+  ]),
+];
+
 export const claude: ProviderAdapter = {
   executable: "claude",
   login: ["auth", "login", "--claudeai"],
+  installer: { url: "https://claude.ai/install.sh", hosts: ["claude.ai", "downloads.claude.ai"] },
+  limitsIn,
   coding: (server, prompt) => [
     "--permission-mode",
     "manual",
@@ -85,14 +122,27 @@ export const claude: ProviderAdapter = {
       "--disable-slash-commands",
       "--tools",
       edit ? "Read,Grep,Glob,Edit,Write" : "Read,Grep,Glob",
-      "--disallowedTools",
-      ...["Read", "Edit"].flatMap((tool) => [
-        ...secretFiles.map((name) => tool + "(**/" + name + ")"),
-        ...secretFolders.map((folder) => tool + "(~/" + folder + "/**)"),
-        ...Object.values(signIns).map((file) => tool + "(~/" + file + ")"),
-      ]),
+      ...closed,
       "--permission-mode",
       edit ? "acceptEdits" : "dontAsk",
+      ...modelArgs(model),
+      "--output-format",
+      "stream-json",
+      "--verbose",
+    ],
+  }),
+  // The user's settings only: hooks, servers and permissions in the project would run without a question.
+  // What they allowed in Claude Code is allowed here, and all else is refused, since nobody can be asked.
+  full: ({ prompt, model }) => ({
+    input: prompt,
+    args: [
+      "-p",
+      "--no-session-persistence",
+      "--setting-sources",
+      "user",
+      ...closed,
+      "--permission-mode",
+      "acceptEdits",
       ...modelArgs(model),
       "--output-format",
       "stream-json",

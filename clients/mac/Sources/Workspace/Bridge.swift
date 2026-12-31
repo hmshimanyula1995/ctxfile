@@ -28,6 +28,9 @@ struct Request: Encodable, Sendable {
     var sessionID: UUID?
     var cursor: String?
     var repository: String?
+    var project: ProjectWork?
+    var checkpoint: UUID?
+    var again: Bool?
 }
 
 struct ProjectTask: Identifiable, Decodable, Sendable {
@@ -47,6 +50,15 @@ struct Reply: Decodable, Sendable {
     var text: String?
     var model: AnsweringModel?
     var accounts: [String: AccountStatus]?
+    /// How much of each plan is used. It can come with an error, when that error is that nothing is left.
+    var limits: [String: PlanLimits]?
+    var checkpoint: UUID?
+    var changes: [FileChange]?
+    var changed: Int?
+    /// Files that weren't put back, because someone changed them since.
+    var kept: [String]?
+    /// Files that weren’t put back, because there is no copy of them.
+    var lost: [String]?
     var registrations: [String: String]?
     var projects: [ProjectSummary]?
     var map: MemoryMap?
@@ -68,6 +80,8 @@ struct Reply: Decodable, Sendable {
     var messages: [DesktopText]?
     var cursor: String?
     var repository: String?
+
+    var failure: WorkspaceFailure? { error.map { WorkspaceFailure(rawValue: $0) ?? .helper } }
 }
 
 enum Bridge {
@@ -112,7 +126,8 @@ enum Bridge {
             try Task.checkCancellation()
             guard process.terminationStatus == 0 else { throw WorkspaceFailure.helper }
             let reply = try JSONDecoder().decode(Reply.self, from: response)
-            if let code = reply.error { throw WorkspaceFailure(rawValue: code) ?? .helper }
+            // With limits, whoever asked reads them first and throws the error then.
+            if let failure = reply.failure, reply.limits == nil { throw failure }
             return reply
         }
         return try await withTaskCancellationHandler {

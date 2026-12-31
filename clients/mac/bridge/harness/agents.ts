@@ -1,10 +1,9 @@
-import { readdirSync, type Dirent } from "node:fs";
-import { join } from "node:path";
 import { agentNames, type Access, type AgentID, type AgentModel, type Trouble } from "../../shared/voice.js";
 import { subscription } from "../clients.js";
 import { Refused, Desk } from "../control/desk.js";
 import { CuaDriver } from "../control/driver.js";
 import { serve } from "../control/server.js";
+import { outline } from "../outline.js";
 import { clean, projectRoot } from "../protection.js";
 import { perform, type DesktopServices } from "../service.js";
 
@@ -42,32 +41,6 @@ const failed = (code: string): AgentResult => ({ error: reasons[code] ?? "couldn
 
 /** Without this, an agent that reads the others' replies can take one of them for its own. */
 const role = (agent: AgentID) => "You are " + agentNames[agent] + ", one of several AI agents the user works with by voice. Speak only as yourself.";
-
-const skipped = /^\.|^(node_modules|dist|build|out|target|vendor|Pods|DerivedData)$/;
-
-/** A folder nobody may open doesn't keep the agent from the rest, unless it is the project itself. */
-function listed(path: string, whole: boolean): Dirent[] {
-  try {
-    return readdirSync(path, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
-  } catch (error) {
-    if (whole) throw error;
-    return [];
-  }
-}
-/** File names only. Some agents have no way to list a folder, and it saves the others a step. */
-export function outline(root: string, limit = 300): string[] {
-  const found: string[] = [];
-  const folders = [""];
-  for (let folder = folders.shift(); folder !== undefined && found.length < limit; folder = folders.shift()) {
-    for (const entry of listed(join(root, folder), folder === "")) {
-      if (skipped.test(entry.name)) continue;
-      const path = folder ? folder + "/" + entry.name : entry.name;
-      if (entry.isDirectory()) folders.push(path);
-      else if (entry.isFile()) found.push(path);
-    }
-  }
-  return found.slice(0, limit);
-}
 
 /** Replies are heard, so links become their label and emphasis marks go away. */
 export const spoken = (text: string) =>

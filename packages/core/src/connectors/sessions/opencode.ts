@@ -5,7 +5,7 @@ import Database from "better-sqlite3";
 import type { SessionDigest } from "../../engine/types.js";
 import type { Connector } from "../types.js";
 import { copyDatabase } from "./database-copy.js";
-import { buildDigest, type Turn } from "./digest.js";
+import { buildDigest, type Digest, type Turn } from "./digest.js";
 
 /**
  * OpenCode stores sessions in a WAL-mode SQLite DB at
@@ -22,6 +22,8 @@ export interface OpenCodeConnectorOptions {
   dataDir?: string;
   maxSessions?: number;
   maxTokensPerSession?: number;
+  /** How a chat becomes text; defaults to its newest turns, briefly. */
+  digest?: Digest;
 }
 
 export function defaultDataDir(env: NodeJS.ProcessEnv): string {
@@ -75,6 +77,7 @@ export function createOpenCodeConnector(options: OpenCodeConnectorOptions = {}):
   const dataDir = options.dataDir ?? defaultDataDir(process.env);
   const maxSessions = options.maxSessions ?? 3;
   const maxTokensPerSession = options.maxTokensPerSession ?? 2_000;
+  const digest = options.digest ?? buildDigest;
 
   return {
     name: "opencode-sessions",
@@ -103,10 +106,9 @@ export function createOpenCodeConnector(options: OpenCodeConnectorOptions = {}):
              WHERE s.parent_id IS NULL
                AND (s.directory = ? OR substr(REPLACE(s.directory, '\\', '/'), 1, length(?)) = ?
                     OR s.project_id IN (SELECT p.id FROM project p WHERE p.worktree = ?))
-             ORDER BY COALESCE(s.time_updated, s.time_created) DESC
-             LIMIT ?`
+             ORDER BY COALESCE(s.time_updated, s.time_created) DESC`
           )
-          .all(root, below, below, root, maxSessions) as SessionRow[];
+          .all(root, below, below, root) as SessionRow[];
 
         const messageStmt = db.prepare(
           "SELECT id, data, time_created FROM message WHERE session_id = ? ORDER BY time_created ASC, id ASC"
@@ -117,6 +119,8 @@ export function createOpenCodeConnector(options: OpenCodeConnectorOptions = {}):
 
         const sessions: SessionDigest[] = [];
         for (const row of sessionRows) {
+          // Counted here and not in the query, which can't tell the empty ones.
+          if (sessions.length >= maxSessions) break;
           // Text parts grouped per message; tool/reasoning/synthetic parts skipped.
           const textByMessage = new Map<string, string[]>();
           for (const part of partStmt.all(row.id) as PartRow[]) {
@@ -155,7 +159,7 @@ export function createOpenCodeConnector(options: OpenCodeConnectorOptions = {}):
             startedAt: msToIso(row.time_created),
             lastActiveAt: turns[turns.length - 1]?.timestamp ?? msToIso(row.time_updated),
             turnCount: turns.length,
-            digest: buildDigest(turns, maxTokensPerSession),
+            digest: digest(turns, maxTokensPerSession),
           });
         }
         return { sessions };

@@ -3,7 +3,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { Connector } from "../types.js";
-import type { Turn } from "./digest.js";
+import type { Digest, Turn } from "./digest.js";
 import { createTranscriptConnector, readBytes, readFirstLine, sessionIdOr, textFromContent, type TranscriptFile } from "./transcript.js";
 
 /**
@@ -24,6 +24,8 @@ export interface GeminiConnectorOptions {
   geminiHome?: string;
   maxSessions?: number;
   maxTokensPerSession?: number;
+  /** How a chat becomes text; defaults to its newest turns, briefly. */
+  digest?: Digest;
 }
 
 interface GeminiMessage {

@@ -9,6 +9,9 @@ describe("isDeniedPath", () => {
   it.each([
     ".env",
     ".env.local",
+    ".envrc",
+    ".env-production",
+    "deploy/prod.env",
     "config/.env.production",
     "certs/server.pem",
     "secrets/signing.key",
@@ -16,6 +19,8 @@ describe("isDeniedPath", () => {
     ".ssh/id_rsa.pub",
     ".ssh/id_ecdsa",
     ".ssh/id_dsa",
+    "keys/id_rsa_work",
+    "keys/ID_ED25519-old",
     "AuthKey_ABC123.p8",
     "server.ppk",
     "keystore.p12",
@@ -31,7 +36,7 @@ describe("isDeniedPath", () => {
     expect(isDeniedPath(p)).toBe(true);
   });
 
-  it.each(["src/index.ts", "README.md", "package.json", "src/environment.ts", "docs/keys-to-success.md"])(
+  it.each(["src/index.ts", "README.md", "package.json", "src/environment.ts", "src/env.ts", "src/process.env.d.ts", "docs/keys-to-success.md"])(
     "allows %s",
     (p) => {
       expect(isDeniedPath(p)).toBe(false);

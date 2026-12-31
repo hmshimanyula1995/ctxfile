@@ -15,6 +15,23 @@ export type WorkTurn = Omit<Turn, "persistent"> & { root: string; edit: boolean 
 export type ControlTurn = Pick<Turn, "prompt" | "model"> & { url: string; tokenName: string };
 /** The models a client offers, and the one it uses when nobody chooses. */
 export type Models = { usual?: AgentModel; all: AgentModel[] };
+/** One stretch of time a plan is counted over, such as five hours or a week. */
+export type PlanWindow = { minutes?: number; /** In percent. */ used: number; /** In seconds since 1970. */ resets?: number };
+/** How much of the plan is used, as the client itself tells it. */
+/** Whole percent for people. 100 means that nothing is left, so 99.6 isn’t rounded up to it. */
+export const percent = (used: number) => (used >= 100 ? 100 : Math.max(0, Math.min(99, Math.round(used))));
+export type PlanLimits = { windows: PlanWindow[]; reached: boolean };
+/** Something a client can be asked without a turn. `read` gives the answer from one line of output, or "none". */
+export type Question<T> = { args: string[]; input: string; read: (line: string) => T | "none" | undefined };
+/** What the user set in a client for themselves: the permissions to build on, and whether it asks before nearly every command. */
+export type OwnRules = { profile: string; asksFirst: boolean };
+/** The company's own installer for its client. */
+export type Installer = {
+  url: string;
+  /** Where it may come from, also after a redirect. */
+  hosts: string[];
+  environment?: Record<string, string>;
+};
 /** How long a client waits for one of ctxfile's tools. The user may take a while to say yes. */
 export const CONTROL_WAIT = 400_000;
 export type ApiInput = { model: string; key: string; context: string; text: string };
@@ -23,6 +40,14 @@ export type Api = (input: ApiInput, request: FetchLike) => Promise<string>;
 export interface ProviderAdapter {
   executable: string;
   login: string[];
+  /** Only where the official installer checks what it downloads and asks nothing. */
+  installer?: Installer;
+  /** Signing in opens the browser by itself and ends when that is done, so it needs no terminal. */
+  signsInByBrowser?: boolean;
+  /** Asks the client for the limits of the plan, without using any of it. */
+  limits?: Question<PlanLimits>;
+  /** The limits in one line of live output, for clients that tell them along with an answer. */
+  limitsIn?: (line: string) => PlanLimits | undefined;
   coding?: (server: { command: string; args: string[] }, prompt: string) => string[];
   extraBins?: string[];
   environment?: Record<string, string>;
@@ -49,6 +74,13 @@ export interface ProviderAdapter {
   /** The client prints an event as soon as it starts, so silence means it never got going. */
   announces?: boolean;
   work: (turn: WorkTurn) => Invocation;
+  /**
+   * Work with what the user set up in the client: tools, skills, servers and rules. Only for clients that
+   * can leave out what the project itself brings along, since a downloaded one could bring anything.
+   */
+  full?: (turn: WorkTurn & { base?: OwnRules }) => Invocation;
+  /** What a full turn has to build on so that it allows nothing the user forbade. Without an answer it doesn't start. */
+  base?: Question<OwnRules>;
   /** Only for clients that can be given ctxfile's own tools without bringing others. */
   control?: (turn: ControlTurn) => Invocation;
   /** macOS puts limits around the client in a project. Not for clients that already limit themselves, since only one can. */

@@ -9,7 +9,7 @@ import { HeroSetup } from "@/components/HeroSetup";
 import { Icon } from "@/components/Icons";
 import { SiteFooter } from "@/components/SiteFooter";
 import { SiteNav } from "@/components/SiteNav";
-import { DEMO_COMMAND } from "@/lib/handoff";
+import { DEMO_COMMAND, SWITCH_COMMAND } from "@/lib/handoff";
 import { toJsonLd } from "@/lib/jsonld";
 import "./home.css";
 import "./landing.css";
@@ -151,9 +151,14 @@ export default function Home() {
             <div>
               <h2>Pick up where your editor left off.</h2>
               <p>
-                Ask Claude Code to save a decision. Open the same folder in Codex or Cursor and continue with
-                the files, reasoning, and next steps already in context.
+                Out of usage in Claude Code, or want a second opinion? One command opens Codex in the same
+                folder with the chat you just had and your Git changes. Nothing to save first.
               </p>
+              <CopyCommand
+                command={SWITCH_COMMAND}
+                label="Copy switch command"
+                event={{ name: "Setup command copied", props: { from: "switch" } }}
+              />
               <Link className="btn-ghost" href="/docs/threads">
                 How threads work
               </Link>

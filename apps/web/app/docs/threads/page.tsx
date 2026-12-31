@@ -59,6 +59,17 @@ session  { ..., thread_id, continues_from }   // an ingested digest`}</pre>
         by pointing the model at <code>get_context</code> for the full project snapshot.
       </p>
 
+      <h2>Without a saved thread</h2>
+      <pre>{`"Continue what I was doing in Codex."`}</pre>
+      <p>
+        <code>continue_thread</code> also takes <code>from</code>, another AI tool on this computer, and returns
+        your newest chat about the project there with the current Git state. It needs{" "}
+        <code>ctxfile sessions on</code> for that tool. In a terminal,{" "}
+        <Link href="/docs/cli#switch">ctxfile switch</Link> does the same and opens the next agent for you. A chat
+        holds what was said; a thread holds what was decided, so save one when work goes on for longer. For a second
+        opinion without switching, use <Link href="/docs/cli#ask">ctxfile ask</Link>.
+      </p>
+
       <h2>The handoff package</h2>
       <p>
         &ldquo;Hand this off so someone else can take over&rdquo; has a defined meaning here. When the agent

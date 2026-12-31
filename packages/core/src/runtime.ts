@@ -35,6 +35,8 @@ export interface Runtime {
   ingest: IngestStore | null;
   service: SnapshotService;
   stores: EncryptedStores;
+  /** Whether chats in other tools may be read at all in this run. The user's leave for each tool comes on top. */
+  sessions: boolean;
 }
 
 export function createRuntime(config: ResolvedConfig, options: RuntimeOptions = {}): Runtime {
@@ -58,5 +60,5 @@ export function createRuntime(config: ResolvedConfig, options: RuntimeOptions = 
         : new IngestStore(path.join(config.cacheDir, "ingest.db"));
   const service = createSnapshotService(config, { cache, connectors, summarizer, ingest, homedir: options.homedir });
   const stores = options.stores ?? openEncryptedStores(config.cacheDir, (request) => getOrCreateKey({ ...request, homedir: options.homedir }));
-  return { connectors, summarizer, cache, ingest, service, stores };
+  return { connectors, summarizer, cache, ingest, service, stores, sessions: options.sessions !== false };
 }

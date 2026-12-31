@@ -279,21 +279,27 @@ export class IngestStore {
   constructor(dbPath: string) {
     mkdirSync(path.dirname(dbPath), { recursive: true });
     this.db = new Database(dbPath);
-    this.db.pragma("journal_mode = WAL");
-    // Several MCP processes (one per harness) can share this file; a writer
-    // waits briefly for another's transaction instead of failing at once.
-    this.db.pragma("busy_timeout = 5000");
-    const { memory, tasks } = setUp(this.db, () => {
-      this.migrate();
-      const stores = {
-        memory: new MemoryStore(this.db),
-        tasks: new TaskStore(this.db, (root, title, now) => this.ensureThread(root, title, now)),
-      };
-      this.mergeTwins();
-      return stores;
-    });
-    this.memory = memory;
-    this.tasks = tasks;
+    try {
+      this.db.pragma("journal_mode = WAL");
+      // Several MCP processes (one per harness) can share this file; a writer
+      // waits briefly for another's transaction instead of failing at once.
+      this.db.pragma("busy_timeout = 5000");
+      const { memory, tasks } = setUp(this.db, () => {
+        this.migrate();
+        const stores = {
+          memory: new MemoryStore(this.db),
+          tasks: new TaskStore(this.db, (root, title, now) => this.ensureThread(root, title, now)),
+        };
+        this.mergeTwins();
+        return stores;
+      });
+      this.memory = memory;
+      this.tasks = tasks;
+    } catch (error) {
+      // Nobody else can close it, and Windows keeps an open file from being repaired or removed.
+      this.db.close();
+      throw error;
+    }
   }
 
   /** Older builds could store a title twice, when only the case of a letter
@@ -830,11 +836,13 @@ export class IngestStore {
 
   /** The sessions in private threads, so that nobody shows them by another way. */
   privateSessionIds(root: string): string[] {
+    // Other tools count a chat in a folder of the project as one about the project, and so its own private threads count too.
+    const below = root.endsWith(path.sep) ? root : root + path.sep;
     const rows = this.db
       .prepare(
-        "SELECT DISTINCT s.session_id FROM ingest_sessions s JOIN threads t ON t.id = s.thread_id WHERE s.root = ? AND t.private = 1 ORDER BY s.session_id"
+        "SELECT DISTINCT s.session_id FROM ingest_sessions s JOIN threads t ON t.id = s.thread_id WHERE (s.root = ? OR substr(s.root, 1, length(?)) = ?) AND t.private = 1 ORDER BY s.session_id"
       )
-      .all(root) as { session_id: string }[];
+      .all(root, below, below) as { session_id: string }[];
     return rows.map((row) => row.session_id);
   }
 

@@ -13,19 +13,24 @@ struct Connections: View {
                     Spacer()
                     if model.checking { ProgressView().controlSize(.small) }
                     Button("Refresh", systemImage: "arrow.clockwise") {
-                        Task { await model.refreshAccounts() }
+                        Task {
+                            await model.refreshAccounts()
+                            await model.refreshLimits()
+                        }
                     }.disabled(model.checking || model.locked)
                 }
                 Text(
-                    "Use the official clients on this Mac. Sign in once with the account that includes your plan. Direct and Lead use these clients by default. You can opt into API billing below."
+                    "Use the plans you already have. Set up installs a provider’s own client on this Mac and opens its sign-in. Direct and Lead use these clients by default. You can opt into API billing below."
                 )
                 .foregroundStyle(.secondary).font(.title3).fixedSize(horizontal: false, vertical: true)
                 ForEach(Agent.web) { agent in accountRow(agent) }
                 Label(
-                    "Sign-in opens the provider’s client in Terminal. ctxfile checks your account automatically when Terminal finishes. A signed-in account may still have plan or usage limits.",
+                    "You sign in with the provider, in your browser or in its own client in Terminal. ctxfile never sees your password or keeps a sign-in. Refresh also asks the clients that can say how much of your plan is used.",
                     systemImage: "person.crop.circle.badge.checkmark"
                 )
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Toggle("Check how much of my plans is used when I open this page", isOn: $model.checksLimits)
+                    .onChange(of: model.checksLimits) { if model.checksLimits { Task { await model.refreshLimits() } } }
                 Text(
                     "Check plan means the client is installed but doesn’t report its billing mode. Verify that client uses your subscription. Open visits an app or website. To share a task and sync new text back, use Continue in from Workspace with ChatGPT or Claude Code."
                 )
@@ -72,33 +77,72 @@ struct Connections: View {
             }.frame(maxWidth: 720).padding(36).frame(maxWidth: .infinity)
         }
         .onAppear { if model.mode == .api { showAPI = true } }
+        .task { if model.checksLimits { await model.refreshLimits() } }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: model.accounts)
     }
 
     private func accountRow(_ agent: Agent) -> some View {
         let status = model.accounts[agent]
-        return HStack(spacing: 12) {
+        return VStack(alignment: .leading, spacing: 10) {
+            accountLine(agent, status)
+            if let words = note(for: agent, status) {
+                Text(words).font(.callout).foregroundStyle(model.setupProblems[agent] == nil ? Color.secondary : .warning)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }.padding(14).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func note(for agent: Agent, _ status: AccountStatus?) -> String? {
+        switch model.setup[agent] {
+        case .installing: return "Downloading and installing \(agent.clientName). This can take a minute."
+        case .signingIn where agent.signsInByBrowser: return "Finish in your browser. ctxfile notices when you’re signed in."
+        case .signingIn: return "Finish in the Terminal window. ctxfile notices when you’re signed in."
+        case nil: break
+        }
+        switch model.setupProblems[agent] {
+        case .signIn, .timeout: return "The sign-in wasn’t finished. Try again when you’re ready."
+        case let problem?: return problem.message
+        case nil: break
+        }
+        guard status == .missing, let host = agent.installerHost else { return nil }
+        return "Set up runs the provider’s own installer from \(host), which puts \(agent.clientName) in your home folder, and then opens the sign-in."
+    }
+
+    private func accountLine(_ agent: Agent, _ status: AccountStatus?) -> some View {
+        HStack(spacing: 12) {
             AgentMark(agent: agent, size: 36)
             VStack(alignment: .leading, spacing: 4) {
                 Text(agent.name).font(.headline)
                 Text(agent.clientName + " · " + (status?.label ?? "Checking…")).foregroundStyle(.secondary)
+                if status?.usable == true, let limits = model.limits[agent]?.current() { PlanMeters(limits: limits) }
             }
             Spacer()
             ProviderMenu(model: model, agent: agent)
             Button("Model", systemImage: "gearshape") { model.panel = .settings(agent) }
                 .labelStyle(.iconOnly).accessibilityLabel(agent.name + " model settings").disabled(model.locked)
-            if status == .missing {
-                Link("Get client ↗", destination: agent.installPage)
+            if model.setup[agent] != nil {
+                ProgressView().controlSize(.small)
+                Button("Cancel") { model.cancelSetup(agent) }.accessibilityLabel("Cancel setting up " + agent.name)
+            } else if status == .missing {
+                if model.setupProblems[agent] != nil || agent.installerHost == nil {
+                    Link("Get client ↗", destination: agent.installPage)
+                }
+                if agent.installerHost != nil {
+                    Button("Set up") { model.setUp(agent) }.disabled(model.locked).accessibilityLabel("Set up " + agent.name)
+                }
             } else if status != nil {
+                if status == .signIn, agent.signsInByBrowser, model.setupProblems[agent] != nil {
+                    Button("Use Terminal") { model.signIn(agent) }.disabled(model.locked).help("Opens the sign-in in Terminal")
+                }
                 if status != .ready {
-                    Button("Sign in") { model.signIn(agent) }.disabled(model.locked)
+                    Button("Sign in") { model.setUp(agent) }.disabled(model.locked)
                 }
                 if status?.usable == true {
                     Button("Use") { model.chooseLead(agent) }.disabled(model.locked)
                         .accessibilityLabel("Use " + agent.name)
                 }
             }
-        }.padding(14).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        }
     }
 }
 
@@ -134,6 +178,9 @@ struct PanelView: View {
                             agent == model.lead
                                 ? (model.mode == .lead || model.tagged ? "Lead" : "Direct") : "Assistant")
                     }
+                }
+                ForEach(model.accessReview, id: \.self) { words in
+                    Label(words, systemImage: "folder").fixedSize(horizontal: false, vertical: true)
                 }
                 if !model.useAPI.isDisjoint(with: model.participants) {
                     Text("API connections use separate billing.").foregroundStyle(.orange)

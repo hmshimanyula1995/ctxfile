@@ -62,6 +62,12 @@ function read(homedir: string): PermissionsFile {
   };
 }
 
+/** Whether the user ever said, for this project or for all of them, which tools' chats may be read. */
+export function hasSessionChoice(root: string, homedir: string = os.homedir()): boolean {
+  const file = read(homedir);
+  return storedIn(file, root).sessions !== undefined || file.everywhere.sessions !== undefined;
+}
+
 const PATIENCE_MS = 5_000;
 
 /** Changes what is kept, always starting from what is there now: more than one ctxfile can be at it. */
@@ -97,6 +103,12 @@ function storedIn({ projects }: PermissionsFile, root: string): Stored {
     ...(settings === undefined ? {} : { settings }),
     ...(data === undefined ? {} : { data }),
   };
+}
+
+/** Folders in this project that keep their data in a place of their own, which the user agreed to. */
+export function dataFoldersBelow(root: string, homedir = os.homedir()): { root: string; data: string }[] {
+  const own = realPath(root);
+  return Object.entries(read(homedir).projects).flatMap(([name, { data }]) => (data !== undefined && realPath(name) !== own && isWithin(name, own) ? [{ root: name, data }] : []));
 }
 
 /** Keeps something for this project, under its true name only. */

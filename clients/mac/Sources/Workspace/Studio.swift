@@ -139,6 +139,7 @@ struct Studio: View {
                                 }.disabled(model.locked)
                             }
                             if let replies = message.contributions { Reports(replies: replies) }
+                            if let changes = message.changes { ChangedFiles(model: model, message: message.id, changes: changes) }
                         }.padding(17).background(
                             message.author == nil ? Color.accent.opacity(0.07) : Color.card,
                             in: RoundedRectangle(cornerRadius: 16))
@@ -155,6 +156,11 @@ struct Studio: View {
                                 AgentMark(agent: agent, size: 23)
                                 Text(agent.name).bold()
                                 Text(failure).foregroundStyle(.secondary)
+                                if let other = model.standIn(for: agent) {
+                                    Spacer()
+                                    Button("Ask \(other.name) instead") { model.askInstead(other) }.disabled(model.locked)
+                                        .help("Sends your question and this thread to \(other.name)")
+                                }
                             }
                         }
                     }
@@ -224,6 +230,7 @@ struct Studio: View {
             Divider()
             HStack(spacing: 12) {
                 projectControl.disabled(model.locked)
+                if model.root != nil && model.mode != .api { AccessControl(model: model).disabled(model.locked) }
                 if model.mode != .api {
                     Menu("Tag", systemImage: "at") {
                         ForEach(Agent.web.filter { $0 != model.lead }) { agent in

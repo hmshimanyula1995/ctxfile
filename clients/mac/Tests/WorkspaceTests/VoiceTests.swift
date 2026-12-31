@@ -928,6 +928,27 @@ func theSoundHardwareAcceptsOurSetup(listening: Bool) throws {
     #expect(kit.sound.events.last == .start(.waiting) && kit.names.matcher != nil)
 }
 
+/// The station may hang. Then what the microphone hears stays on this Mac again.
+@Test @MainActor func aStationThatNeverTakesOverHearsNoMore() async throws {
+    let kit = try Kit(keys: ["grok": "k"])
+    try kit.open()
+    await kit.model.attend(true)
+    kit.names.say(.called(at: 0))
+    await settle()
+    func sends() -> Bool {
+        let before = kit.connection.sent.count
+        kit.sound.hear(Data([1, 1]))
+        return kit.connection.sent.count > before
+    }
+    #expect(sends())
+    kit.clock.now += 3
+    try await Task.sleep(for: .milliseconds(120))
+    #expect(sends())
+    kit.clock.now += 1
+    for _ in 0..<600 where sends() { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(!sends())
+}
+
 /// "Hey Jarvis, go to sleep", before the station has even taken over.
 @Test @MainActor func aCallTakenBackEndsRightAwayAndTheNextOneCounts() async throws {
     let kit = try Kit(keys: ["grok": "k"])

@@ -109,6 +109,17 @@ struct Connection: Codable {
     var checkedGitHub = false
     var accounts: [Agent: AccountStatus] = [:]
     var checking = false
+    var limits: [Agent: PlanLimits] = [:]
+    /// Whether opening Connections asks how much of the plans is used. That contacts the providers, so it is off at first.
+    var checksLimits = false { didSet { if checksLimits != oldValue { preferences.set(checksLimits, forKey: "checksLimits") } } }
+    var projectAccess: [String: ProjectAccess] = [:]
+    /// Projects whose changes can't be undone, once the person knows.
+    @ObservationIgnored var unprotected: Set<String> = []
+    /// Who couldn't answer because nothing of the plan was left.
+    var limited: Agent?
+    var setup: [Agent: SetupStep] = [:]
+    var setupProblems: [Agent: WorkspaceFailure] = [:]
+    @ObservationIgnored var setupTasks: [Agent: Task<Void, Never>] = [:]
     var phase: TurnPhase?
     var pendingHandoff: Agent?
     var modelIDs: [Agent: String] = [:]
@@ -189,6 +200,8 @@ struct Connection: Codable {
         for agent in Agent.web {
             modelIDs[agent] = preferences.string(forKey: "model." + agent.rawValue)
         }
+        loadAccess()
+        checksLimits = preferences.bool(forKey: "checksLimits")
         do {
             recent = try history.load()
             saving = history.exists
@@ -536,24 +549,37 @@ struct Connection: Codable {
             report(error, fallback: .keychain)
             return nil
         }
+        let work = projectWork
         let turn = LeadTurn(
             lead: agent, team: delegates, question: question,
             context: panel?.id == Panel.turn.id ? reviewedContext : active.context,
             models: modelIDs.merging(api.mapValues(\.model)) { _, chosen in chosen },
-            tagged: tagged, api: api, coordinating: mode == .lead, preferences: WorkKind.preferences())
+            tagged: tagged, api: api, coordinating: mode == .lead, preferences: WorkKind.preferences(),
+            project: work)
         panel = nil
         failures = [:]
+        limited = nil
         running = [agent]
         phase = .asking
+        let watched: ClientRun = { [weak self] request in
+            let reply = try await client(request)
+            await self?.learn(reply.limits)
+            if let failure = reply.failure { throw failure }
+            return reply
+        }
         let task = Task {
             defer {
                 running = []
                 phase = nil
                 tasks[agent] = nil
             }
+            var checkpoint: UUID?
             do {
-                var answer = try await turn.run(progress: { [weak self] value in self?.phase = value }, using: client)
+                // An API connection has no way into the project.
+                checkpoint = turn.api[agent] == nil ? try await protect(work, using: client) : nil
+                var answer = try await turn.run(progress: { [weak self] value in self?.phase = value }, using: watched)
                 try Task.checkCancellation()
+                answer.changes = await changes(since: checkpoint, in: work, using: client)
                 let prompt = Message(author: nil, text: question)
                 answer.work = WorkRecord(
                     thread: active.id, request: prompt.id, agent: agent, model: answer.model ?? turn.models[agent],
@@ -566,7 +592,20 @@ struct Connection: Codable {
             } catch {
                 let reason = Task.isCancelled ? .cancelled : (error as? WorkspaceFailure ?? .client)
                 if reason == .signIn { accounts[agent] = .signIn }
-                failures[agent] = reason.message
+                if reason == .limit, turn.api[agent] == nil { limited = agent }
+                failures[agent] = explain(reason, for: agent)
+                if let changes = await changes(since: checkpoint, in: work, using: client) {
+                    let text = "I stopped before I was done. Changed so far: " + changes.files.prefix(20).map(\.path).joined(separator: ", ")
+                    active.messages.append(capture(Message(author: agent, text: text, source: "Unfinished", changes: changes)))
+                    persist()
+                }
+                if limited == agent, agent == .chatgpt {
+                    // Codex doesn't say with its error when the plan starts over, only when asked.
+                    Task {
+                        await refreshLimits(of: agent, using: client)
+                        if limited == agent, failures[agent] != nil { failures[agent] = explain(.limit, for: agent) }
+                    }
+                }
             }
         }
         tasks[agent] = task

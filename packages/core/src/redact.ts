@@ -1,28 +1,21 @@
 import path from "node:path";
 
-const DENIED_BASENAME_PATTERNS: RegExp[] = [
-  /^\.env(\..+)?$/i,
-  /\.pem$/i,
-  /\.key$/i,
-  /^id_rsa(\..*)?$/i,
-  /^id_ed25519(\..*)?$/i,
-  /^id_ecdsa(\..*)?$/i,
-  /^id_dsa(\..*)?$/i,
-  /\.p12$/i,
-  /\.pfx$/i,
-  /\.p8$/i,
-  /\.ppk$/i,
-  /^\.npmrc$/i,
-  /^\.netrc$/i,
-  /credentials/i,
-  /\.keystore$/i,
+/** Names of files that are never read, in any capitals. "*" stands for anything. */
+export const DENIED_GLOBS = [
+  ...[".env*", "*.env", "*.pem", "*.key", "*.p12", "*.pfx", "*.p8", "*.ppk", "*.keystore", ".npmrc", ".netrc"],
+  ...["id_rsa*", "id_ed25519*", "id_ecdsa*", "id_dsa*", "*credentials*"],
   // ctxfile's own: the key that signs approvals in the user's name, and the token for the Sync vault.
-  /^(?:approval-key|vault)\.json/i,
-];
+  ...["approval-key.json*", "vault.json*"],
+] as const;
+const DENIED = DENIED_GLOBS.map((glob) => new RegExp(`^${glob.replaceAll(".", "\\.").replaceAll("*", ".*")}$`, "is"));
+/** The same for any capitals. Every program reads brackets in a pattern, and few can be told not to look at case. */
+export const inAnyCase = (glob: string): string => glob.replace(/[a-z]/gi, (letter) => `[${letter.toLowerCase()}${letter.toUpperCase()}]`);
+/** Folders in the user's home that hold keys and sign-ins. */
+export const DENIED_FOLDERS = [".ssh", ".aws", ".gnupg", ".kube", ".config/gh", ".ctxfile"] as const;
 
 export function isDeniedPath(relPath: string): boolean {
   const base = path.basename(relPath);
-  return DENIED_BASENAME_PATTERNS.some((re) => re.test(base));
+  return DENIED.some((pattern) => pattern.test(base));
 }
 
 interface SecretPattern {

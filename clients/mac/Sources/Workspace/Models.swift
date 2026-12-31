@@ -87,6 +87,8 @@ struct Message: Identifiable, Codable, Sendable {
     var work: WorkRecord? = nil
     var suggestion: Proposal? = nil
     var contributions: [Contribution]? = nil
+    /// The files the agent changed for this answer.
+    var changes: FileChanges? = nil
     var pinned: Bool? = nil
     var desktopID: UUID? = nil
     var sharedKey: String?
@@ -138,7 +140,8 @@ struct Conversation: Identifiable, Codable, Sendable {
 
 enum WorkspaceFailure: String, Error, Sendable {
     case sync, paused, github, branch, publish, session, sessionInUse
-    case missing, signIn, client, plan, timeout, blocked
+    case missing, install, signIn, client, plan, timeout, blocked
+    case undo, noUndo, noCheckpoint, changesUnknown
     case file, limit, update, microphone, provider, credential, folder, invalid, offline, helper, keychain, connection, history, historyInUse, cancelled
     var message: String {
         switch self {
@@ -150,7 +153,12 @@ enum WorkspaceFailure: String, Error, Sendable {
             "Choose a GitHub repository with a published feature branch, an origin default branch and a signed-in GitHub CLI."
         case .publish:
             "Couldn’t confirm the draft. Check GitHub for an existing pull request, then review the branch again."
-        case .missing: "Install the provider’s client from Connections, then refresh."
+        case .missing: "Set up this provider in Connections, then retry."
+        case .install: "The installer couldn’t finish. Check your connection and try again, or get the client from the provider’s page."
+        case .undo: "Couldn’t put the files back. That works for a week, as long as the project is in the same place."
+        case .noCheckpoint: "Couldn’t set the project’s files aside for undo, so nothing was asked and nothing was changed. Check the free disk space and that Git can read the project, or choose “Read files”."
+        case .changesUnknown: "Couldn’t list which files the agent changed, so they can’t be undone here. Look through the project before you go on."
+        case .noUndo: "This project is too large for ctxfile to undo changes. Save your work, for example with a commit, and send again to go on without undo."
         case .signIn: "Sign in with your provider in Connections, then retry."
         case .client: "The client couldn’t finish. Check sign-in, plan access and client updates."
         case .plan: "The lead couldn’t make a valid plan. Try again or choose Direct."

@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentID } from "../../shared/voice.js";
-import { agentRunner, hands, outline, spoken, type AgentRun } from "../harness/agents.js";
+import { agentRunner, hands, spoken, type AgentRun } from "../harness/agents.js";
+import { outline } from "../outline.js";
 import { running } from "./support/running.js";
 
 let home: string;

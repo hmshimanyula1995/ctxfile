@@ -316,7 +316,8 @@ export {
   type PushTarget,
   type PushTargetKind,
 } from "./sync/push-targets.js";
-export { isDeniedPath, redactContent } from "./redact.js";
+export { DENIED_GLOBS, isDeniedPath, redactContent } from "./redact.js";
+export { toolChatsIn } from "./connectors/tool-chats.js";
 export { createServer, SERVER_INSTRUCTIONS, type ServerOptions } from "./server.js";
 export { SnapshotCache } from "./storage/cache.js";
 export { VERSION } from "./version.js";
