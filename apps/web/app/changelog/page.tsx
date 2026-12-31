@@ -64,9 +64,9 @@ export default function Changelog() {
             </div>
           </article>
           <article className="log-entry">
-            <span className="log-date">Next</span>
+            <span className="log-date">2026-12-31</span>
             <div className="log-body">
-              <span className="log-tag">Next ctxfile release</span>
+              <span className="log-tag">v0.9.0</span>
               <h2>Switch agents in the middle of a task</h2>
               <p>
                 <code>ctxfile switch codex</code> opens Codex with the chat you just had in Claude Code, or any
@@ -139,9 +139,9 @@ export default function Changelog() {
           </article>
 
           <article className="log-entry">
-            <span className="log-date">Next</span>
+            <span className="log-date">2026-12-31</span>
             <div className="log-body">
-              <span className="log-tag">Next relay release</span>
+              <span className="log-tag">relay 0.7.0</span>
               <h2>Whoever you share with can add, and not take away</h2>
               <p>
                 Update your relay if you share threads with <code>read+ingest</code> or connect chat apps to it.

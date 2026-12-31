@@ -74,8 +74,8 @@ export default function McpSurface() {
         With <code>from</code>, one of <code>claude-code</code>, <code>cursor</code>, <code>codex</code>,{" "}
         <code>opencode</code>, <code>gemini</code>, <code>aider</code>, <code>openclaw</code> or{" "}
         <code>hermes</code>, it returns your newest chat about this project in that tool instead, saved or not.
-        Only over stdio, and only for tools you allowed with <code>ctxfile sessions on</code>. Requires the
-        release after 0.8.0.
+        Only over stdio, and only for tools you allowed with <code>ctxfile sessions on</code>. Requires
+        0.9.0 or later.
       </p>
 
       <h3>list_threads</h3>
